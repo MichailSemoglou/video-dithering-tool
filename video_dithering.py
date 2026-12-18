@@ -822,15 +822,27 @@ def main() -> None:
     args = parse_arguments()
 
     if not 0.0 <= args.dither_strength <= 1.0:
-        print("Error: Dithering strength must be between 0.0 and 1.0")
+        print("Error: Dithering strength must be between 0.0 and 1.0", file=sys.stderr)
         sys.exit(1)
 
     if args.width <= 0 or args.height <= 0:
-        print("Error: --width and --height must be positive")
+        print("Error: --width and --height must be positive", file=sys.stderr)
         sys.exit(1)
 
     if args.frames <= 0:
-        print("Error: --frames must be positive")
+        print("Error: --frames must be positive", file=sys.stderr)
+        sys.exit(1)
+
+    if args.threshold_variance < 0:
+        print("Error: --threshold-variance must be non-negative", file=sys.stderr)
+        sys.exit(1)
+
+    if args.gif_loop < 0:
+        print("Error: --gif-loop must be non-negative", file=sys.stderr)
+        sys.exit(1)
+
+    if not os.path.isfile(args.input_video):
+        print(f"Error: Input video file not found: {args.input_video}", file=sys.stderr)
         sys.exit(1)
 
     output_path = args.output
@@ -855,14 +867,16 @@ def main() -> None:
         dither_params['dither_strength'] = args.dither_strength
     elif args.method == 'ordered':
         dither_params['matrix_size'] = args.matrix_size
-    elif args.method == 'random':
+    else:
         dither_params['threshold_variance'] = args.threshold_variance
 
-    process_video(
+    frame_count = process_video(
         args.input_video, output_path, args.method, args.width,
         args.height, args.frames, args.color, export_gif=args.gif,
         fps=args.fps, gif_loop=args.gif_loop, **dither_params,
     )
+    if frame_count == 0:
+        sys.exit(1)
 
     if args.gif:
         print(f"\nDone! Your animated GIF is ready: {output_path}")

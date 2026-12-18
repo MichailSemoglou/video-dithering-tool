@@ -5,6 +5,7 @@ import tempfile
 import os
 import sys
 import io
+import runpy
 from contextlib import redirect_stderr, redirect_stdout
 from importlib.metadata import PackageNotFoundError
 from unittest.mock import MagicMock, patch
@@ -21,6 +22,7 @@ from video_dithering import (
     apply_dithering,
     frame_to_gif_image,
     process_video,
+    main,
     DEFAULT_COLOR_PALETTE,
     _resolve_version,
     __version__,
@@ -205,6 +207,7 @@ class TestDitheringMethods(unittest.TestCase):
         
         for color in unique_colors:
             self.assertTrue(any(np.array_equal(color, p) for p in palette))
+
 
 class TestVersion(unittest.TestCase):
 
@@ -506,6 +509,144 @@ class TestVideoPipeline(unittest.TestCase):
         self.assertEqual(frame_count, 0)
         self.assertIn('No frames were processed', stderr.getvalue())
         self.assertTrue(os.path.exists(stale_path))
+
+
+class TestCommandLineInterface(unittest.TestCase):
+
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.video_path = os.path.join(self.temp_dir.name, 'input.avi')
+        write_test_video(self.video_path)
+        original_cwd = os.getcwd()
+        self.addCleanup(os.chdir, original_cwd)
+
+    def run_cli(self, *args):
+        """Run main() with the given CLI arguments and capture its output."""
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        exit_code = 0
+        with patch.object(sys, 'argv', ['video_dithering.py', *args]), \
+                redirect_stdout(stdout), redirect_stderr(stderr):
+            try:
+                main()
+            except SystemExit as exc:
+                exit_code = exc.code if isinstance(exc.code, int) else 1
+        return exit_code, stdout.getvalue(), stderr.getvalue()
+
+    def test_sierra_method_cli(self):
+        """The CLI should accept sierra and write dithered PNG frames."""
+        output_dir = os.path.join(self.temp_dir.name, 'sierra_frames')
+
+        exit_code, stdout, stderr = self.run_cli(
+            self.video_path, '-m', 'sierra', '-o', output_dir,
+            '-w', '8', '--height', '8', '-f', '2',
+        )
+
+        self.assertEqual(exit_code, 0, stderr)
+        self.assertTrue(os.path.isfile(os.path.join(output_dir, 'frame_0000.png')))
+        self.assertTrue(os.path.isfile(os.path.join(output_dir, 'frame_0001.png')))
+        self.assertIn('Done!', stdout)
+
+    def test_random_method_cli(self):
+        """The CLI should accept random and forward the threshold variance."""
+        output_dir = os.path.join(self.temp_dir.name, 'random_frames')
+
+        exit_code, stdout, stderr = self.run_cli(
+            self.video_path, '-m', 'random', '--threshold-variance', '25',
+            '-o', output_dir, '-w', '8', '--height', '8', '-f', '2',
+        )
+
+        self.assertEqual(exit_code, 0, stderr)
+        self.assertTrue(os.path.isfile(os.path.join(output_dir, 'frame_0000.png')))
+        self.assertIn('Done!', stdout)
+
+    def test_script_entry_point_runs_main(self):
+        """Running the module as a script should invoke main."""
+        output_dir = os.path.join(self.temp_dir.name, 'script_frames')
+        script_path = os.path.abspath(
+            os.path.join(os.path.dirname(__file__), '..', 'video_dithering.py')
+        )
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+
+        with patch.object(sys, 'argv', [
+            'video_dithering.py', self.video_path, '-o', output_dir,
+            '-w', '8', '--height', '8', '-f', '1',
+        ]), redirect_stdout(stdout), redirect_stderr(stderr):
+            runpy.run_path(script_path, run_name='__main__')
+
+        self.assertTrue(os.path.isfile(os.path.join(output_dir, 'frame_0000.png')))
+        self.assertIn('Done!', stdout.getvalue())
+
+    def test_missing_input_exits_with_status_one(self):
+        """A missing input file should exit 1 before creating any output."""
+        missing_path = os.path.join(self.temp_dir.name, 'missing.avi')
+        output_dir = os.path.join(self.temp_dir.name, 'frames')
+
+        exit_code, stdout, stderr = self.run_cli(
+            missing_path, '-o', output_dir,
+        )
+
+        self.assertEqual(exit_code, 1)
+        self.assertIn('not found', stderr)
+        self.assertNotIn('Done!', stdout)
+        self.assertFalse(os.path.exists(output_dir))
+
+    def test_zero_frame_video_exits_with_status_one(self):
+        """A video with no decodable frames should exit 1 without Done output."""
+        empty_path = os.path.join(self.temp_dir.name, 'empty.avi')
+        write_test_video(empty_path, frame_count=0)
+        output_dir = os.path.join(self.temp_dir.name, 'empty_frames')
+
+        exit_code, stdout, stderr = self.run_cli(
+            empty_path, '-o', output_dir, '-w', '8', '--height', '8',
+        )
+
+        self.assertEqual(exit_code, 1)
+        self.assertIn('No frames were processed', stderr)
+        self.assertNotIn('Done!', stdout)
+
+    def test_invalid_numeric_options_exit_with_status_one(self):
+        """Out-of-range numeric options should exit 1 with a message."""
+        cases = [
+            (['--threshold-variance', '-1'], '--threshold-variance'),
+            (['--gif-loop', '-1'], '--gif-loop'),
+            (['-d', '1.5'], 'between 0.0 and 1.0'),
+            (['-w', '0'], '--width and --height'),
+            (['--height', '0'], '--width and --height'),
+            (['-f', '0'], '--frames'),
+        ]
+        for extra_args, expected_message in cases:
+            with self.subTest(extra_args=extra_args):
+                exit_code, stdout, stderr = self.run_cli(
+                    self.video_path, *extra_args,
+                )
+                self.assertEqual(exit_code, 1)
+                self.assertIn(expected_message, stderr)
+                self.assertNotIn('Done!', stdout)
+
+    def test_gif_output_naming(self):
+        """--gif output naming should follow the default, extension, and case rules."""
+        os.chdir(self.temp_dir.name)
+        cases = [
+            ([], 'output.gif'),
+            (['-o', 'my_animation'], 'my_animation.gif'),
+            (['-o', 'custom.gif'], 'custom.gif'),
+            (['-o', 'UPPER.GIF'], 'UPPER.GIF'),
+        ]
+        for extra_args, expected_name in cases:
+            with self.subTest(extra_args=extra_args):
+                expected_path = os.path.join(self.temp_dir.name, expected_name)
+                if os.path.exists(expected_path):
+                    os.remove(expected_path)
+                exit_code, stdout, stderr = self.run_cli(
+                    self.video_path, '--gif', '-m', 'ordered',
+                    '-w', '8', '--height', '8', '-f', '2', *extra_args,
+                )
+                self.assertEqual(exit_code, 0, stderr)
+                self.assertTrue(os.path.isfile(expected_path))
+                self.assertIn('Done!', stdout)
 
 
 if __name__ == '__main__':
