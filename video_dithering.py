@@ -2,9 +2,10 @@
 """Video Dithering Tool.
 
 A command-line tool for applying dithering effects to video files, supporting
-both grayscale and color processing with five dithering algorithms:
+both grayscale and color processing with six dithering algorithms:
 Floyd-Steinberg (Floyd & Steinberg, 1976), Atkinson, Jarvis-Judice-Ninke
-(Jarvis, Judice & Ninke, 1976), ordered (Bayer, 1973), and random dithering.
+(Jarvis, Judice & Ninke, 1976), Sierra (Sierra-3), ordered (Bayer, 1973), and
+random dithering.
 Output is either a sequence of PNG frames or a single animated GIF.
 
 Author: Michail Semoglou
@@ -14,12 +15,24 @@ License: MIT
 import argparse
 import os
 import sys
+from importlib.metadata import PackageNotFoundError, version as package_version
 from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
 from PIL import Image
 from tqdm import tqdm
+
+
+def _resolve_version() -> str:
+    """Resolve the installed package version with a source-checkout fallback."""
+    try:
+        return package_version("video-dithering-tool")
+    except PackageNotFoundError:
+        return "0+unknown"
+
+
+__version__ = _resolve_version()
 
 Color = Tuple[int, int, int]
 
@@ -277,6 +290,100 @@ def jarvis_judice_ninke_dither(
     return np.clip(img, 0, 255).astype(np.uint8)
 
 
+def sierra_dither(
+    image: np.ndarray,
+    dither_strength: float = 1.0,
+    is_color: bool = False,
+    palette: Optional[List[Color]] = None,
+) -> np.ndarray:
+    """Apply Sierra (Sierra-3) error-diffusion dithering.
+
+    Diffuses error across a 5x3 neighborhood with weights totaling 32,
+    giving smoother gradients than Floyd-Steinberg while preserving more
+    detail than Jarvis-Judice-Ninke. The sequential error propagation is
+    why the loop below is not vectorized.
+
+    Args:
+        image: Grayscale (height, width) or color BGR (height, width, 3)
+            array of dtype uint8.
+        dither_strength: Fraction of the quantization error diffused to
+            neighboring pixels, in the range 0.0 to 1.0.
+        is_color: Whether `image` is a color (BGR) image rather than
+            grayscale.
+        palette: Candidate BGR colors to quantize to when `is_color` is
+            True. Defaults to `DEFAULT_COLOR_PALETTE` when not provided.
+
+    Returns:
+        The dithered image as a uint8 array with the same shape as `image`.
+    """
+    if palette is None:
+        palette = DEFAULT_COLOR_PALETTE
+
+    img = image.astype(np.float32)
+
+    if is_color:
+        h, w, _ = img.shape
+        for y in range(h):
+            for x in range(w):
+                old_pixel = img[y, x].copy()
+                distances = [np.linalg.norm(old_pixel - np.array(color)) for color in palette]
+                new_pixel = np.array(palette[np.argmin(distances)], dtype=np.float32)
+                img[y, x] = new_pixel
+                error = (old_pixel - new_pixel) * dither_strength
+
+                if x + 1 < w:
+                    img[y, x + 1] += error * 5 / 32
+                if x + 2 < w:
+                    img[y, x + 2] += error * 3 / 32
+                if y + 1 < h:
+                    if x > 1:
+                        img[y + 1, x - 2] += error * 2 / 32
+                    if x > 0:
+                        img[y + 1, x - 1] += error * 4 / 32
+                    img[y + 1, x] += error * 5 / 32
+                    if x + 1 < w:
+                        img[y + 1, x + 1] += error * 4 / 32
+                    if x + 2 < w:
+                        img[y + 1, x + 2] += error * 2 / 32
+                if y + 2 < h:
+                    if x > 0:
+                        img[y + 2, x - 1] += error * 2 / 32
+                    img[y + 2, x] += error * 3 / 32
+                    if x + 1 < w:
+                        img[y + 2, x + 1] += error * 2 / 32
+    else:
+        h, w = img.shape
+        for y in range(h):
+            for x in range(w):
+                old_pixel = img[y, x]
+                new_value = 255 if old_pixel > 128 else 0
+                img[y, x] = new_value
+                error = (old_pixel - new_value) * dither_strength
+
+                if x + 1 < w:
+                    img[y, x + 1] += error * 5 / 32
+                if x + 2 < w:
+                    img[y, x + 2] += error * 3 / 32
+                if y + 1 < h:
+                    if x > 1:
+                        img[y + 1, x - 2] += error * 2 / 32
+                    if x > 0:
+                        img[y + 1, x - 1] += error * 4 / 32
+                    img[y + 1, x] += error * 5 / 32
+                    if x + 1 < w:
+                        img[y + 1, x + 1] += error * 4 / 32
+                    if x + 2 < w:
+                        img[y + 1, x + 2] += error * 2 / 32
+                if y + 2 < h:
+                    if x > 0:
+                        img[y + 2, x - 1] += error * 2 / 32
+                    img[y + 2, x] += error * 3 / 32
+                    if x + 1 < w:
+                        img[y + 2, x + 1] += error * 2 / 32
+
+    return np.clip(img, 0, 255).astype(np.uint8)
+
+
 def ordered_dither(
     image: np.ndarray,
     matrix_size: int = 4,
@@ -432,7 +539,7 @@ def apply_dithering(
         image: Grayscale (height, width) or color BGR (height, width, 3)
             array of dtype uint8.
         method: One of 'floyd_steinberg', 'atkinson', 'jarvis_judice_ninke',
-            'ordered', or 'random'.
+            'sierra', 'ordered', or 'random'.
         is_color: Whether `image` is a color (BGR) image rather than
             grayscale.
         **kwargs: Extra arguments forwarded to the chosen dithering
@@ -451,6 +558,8 @@ def apply_dithering(
         return atkinson_dither(image, is_color=is_color, **kwargs)
     elif method == 'jarvis_judice_ninke':
         return jarvis_judice_ninke_dither(image, is_color=is_color, **kwargs)
+    elif method == 'sierra':
+        return sierra_dither(image, is_color=is_color, **kwargs)
     elif method == 'ordered':
         return ordered_dither(image, is_color=is_color, **kwargs)
     elif method == 'random':
@@ -516,7 +625,7 @@ def process_video(
     fps: int = 30,
     gif_loop: int = 0,
     **dither_params: Any,
-) -> None:
+) -> int:
     """Dither a video's frames and export them as PNG frames or an animated GIF.
 
     Args:
@@ -539,6 +648,11 @@ def process_video(
             (for example `dither_strength`, `matrix_size`,
             `threshold_variance`, or `palette`).
 
+    Returns:
+        The number of frames processed and exported. Returns 0 when the
+        input cannot be opened, no frames are decoded, or a PNG frame cannot
+        be written.
+
     Notes:
         When `export_gif` is True, every dithered frame is kept in memory
         (as a palette-mode PIL image) until all frames are processed, since
@@ -547,17 +661,14 @@ def process_video(
         `target_width * target_height * max_frames`; lower `max_frames` or
         the target resolution for long clips if memory is constrained.
     """
-    if export_gif:
-        parent_dir = os.path.dirname(output_path)
-        if parent_dir:
-            os.makedirs(parent_dir, exist_ok=True)
-    else:
-        os.makedirs(output_path, exist_ok=True)
+    if not os.path.isfile(input_path):
+        print(f"Error: Cannot open video file {input_path}", file=sys.stderr)
+        return 0
 
     cap = cv2.VideoCapture(input_path)
     if not cap.isOpened():
-        print(f"Error: Cannot open video file {input_path}")
-        return
+        print(f"Error: Cannot open video file {input_path}", file=sys.stderr)
+        return 0
 
     frame_count = 0
     gif_frames: List[Image.Image] = []
@@ -584,19 +695,27 @@ def process_video(
                 if export_gif:
                     gif_frames.append(frame_to_gif_image(dithered, is_color, dither_params.get('palette')))
                 else:
+                    if frame_count == 0:
+                        os.makedirs(output_path, exist_ok=True)
                     filename = f"frame_{frame_count:04d}.png"
-                    cv2.imwrite(os.path.join(output_path, filename), dithered)
+                    frame_path = os.path.join(output_path, filename)
+                    if not cv2.imwrite(frame_path, dithered):
+                        print(f"Error: Failed to write frame {frame_path}", file=sys.stderr)
+                        return 0
 
                 frame_count += 1
                 pbar.update(1)
     finally:
         cap.release()
 
-    if export_gif:
-        if not gif_frames:
-            print("Error: No frames were processed, GIF was not created")
-            return
+    if frame_count == 0:
+        print(f"Error: No frames were processed from {input_path}", file=sys.stderr)
+        return 0
 
+    if export_gif:
+        parent_dir = os.path.dirname(output_path)
+        if parent_dir:
+            os.makedirs(parent_dir, exist_ok=True)
         if fps > 0:
             duration_ms = int(1000 / fps)
         elif video_fps > 0:
@@ -614,7 +733,19 @@ def process_video(
         )
         print(f"Exported {frame_count} frames as an animated GIF to {output_path}")
     else:
+        exported_frames = {f"frame_{index:04d}.png" for index in range(frame_count)}
+        for filename in os.listdir(output_path):
+            frame_path = os.path.join(output_path, filename)
+            if (
+                filename.startswith('frame_')
+                and filename.endswith('.png')
+                and filename not in exported_frames
+                and os.path.isfile(frame_path)
+            ):
+                os.remove(frame_path)
         print(f"Exported {frame_count} frames to {output_path}")
+
+    return frame_count
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -634,7 +765,10 @@ def parse_arguments() -> argparse.Namespace:
 
     parser.add_argument(
         '-m', '--method',
-        choices=['floyd_steinberg', 'atkinson', 'jarvis_judice_ninke', 'ordered', 'random'],
+        choices=[
+            'floyd_steinberg', 'atkinson', 'jarvis_judice_ninke',
+            'sierra', 'ordered', 'random',
+        ],
         default='floyd_steinberg',
         help='Dithering method (default: floyd_steinberg)',
     )
@@ -699,15 +833,27 @@ def main() -> None:
     args = parse_arguments()
 
     if not 0.0 <= args.dither_strength <= 1.0:
-        print("Error: Dithering strength must be between 0.0 and 1.0")
+        print("Error: Dithering strength must be between 0.0 and 1.0", file=sys.stderr)
         sys.exit(1)
 
     if args.width <= 0 or args.height <= 0:
-        print("Error: --width and --height must be positive")
+        print("Error: --width and --height must be positive", file=sys.stderr)
         sys.exit(1)
 
     if args.frames <= 0:
-        print("Error: --frames must be positive")
+        print("Error: --frames must be positive", file=sys.stderr)
+        sys.exit(1)
+
+    if args.threshold_variance < 0:
+        print("Error: --threshold-variance must be non-negative", file=sys.stderr)
+        sys.exit(1)
+
+    if args.gif_loop < 0:
+        print("Error: --gif-loop must be non-negative", file=sys.stderr)
+        sys.exit(1)
+
+    if not os.path.isfile(args.input_video):
+        print(f"Error: Input video file not found: {args.input_video}", file=sys.stderr)
         sys.exit(1)
 
     output_path = args.output
@@ -726,18 +872,22 @@ def main() -> None:
     print()
 
     dither_params: Dict[str, Any] = {}
-    if args.method in ['floyd_steinberg', 'atkinson', 'jarvis_judice_ninke']:
+    if args.method in [
+        'floyd_steinberg', 'atkinson', 'jarvis_judice_ninke', 'sierra',
+    ]:
         dither_params['dither_strength'] = args.dither_strength
     elif args.method == 'ordered':
         dither_params['matrix_size'] = args.matrix_size
-    elif args.method == 'random':
+    else:
         dither_params['threshold_variance'] = args.threshold_variance
 
-    process_video(
+    frame_count = process_video(
         args.input_video, output_path, args.method, args.width,
         args.height, args.frames, args.color, export_gif=args.gif,
         fps=args.fps, gif_loop=args.gif_loop, **dither_params,
     )
+    if frame_count == 0:
+        sys.exit(1)
 
     if args.gif:
         print(f"\nDone! Your animated GIF is ready: {output_path}")

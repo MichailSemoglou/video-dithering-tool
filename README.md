@@ -1,6 +1,6 @@
 # Video Dithering Tool
 
-A Python tool that applies dithering effects to video files, frame by frame. It implements five algorithms, Floyd-Steinberg (Floyd & Steinberg, 1976), Atkinson, Jarvis-Judice-Ninke (Jarvis, Judice & Ninke, 1976), ordered (Bayer) dithering (Bayer, 1973), and random threshold dithering, then hands the frames to FFmpeg or exports them directly as an animated GIF.
+A Python tool that applies dithering effects to video files, frame by frame. It implements six algorithms: Floyd-Steinberg (Floyd & Steinberg, 1976), Atkinson, Jarvis-Judice-Ninke (Jarvis, Judice & Ninke, 1976), Sierra (Sierra-3), ordered (Bayer) dithering (Bayer, 1973), and random threshold dithering. It then hands the frames to FFmpeg or exports them directly as an animated GIF.
 
 ## What is Dithering?
 
@@ -13,11 +13,12 @@ Dithering is a technique that creates the illusion of color depth in images with
 
 ## Features
 
-### Five Dithering Algorithms
+### Six Dithering Algorithms
 
 - **Floyd-Steinberg** – Error diffusion with smooth gradients
 - **Atkinson** – Softer transitions, developed for early Macintosh computers
 - **Jarvis-Judice-Ninke** – Distributed error diffusion for smoother results
+- **Sierra** – Error diffusion with smooth gradients and retained detail
 - **Ordered (Bayer)** – Regular dot patterns in 2x2, 4x4, or 8x8 grids
 - **Random** – Pseudo-random threshold noise for a film-grain look
 
@@ -33,7 +34,7 @@ Dithering is a technique that creates the illusion of color depth in images with
 
 ### Step 1: Install Python
 
-Download Python 3.7 or higher from [python.org](https://www.python.org/downloads/)
+Download Python 3.10 or higher from [python.org](https://www.python.org/downloads/)
 
 ### Step 2: Install FFmpeg
 
@@ -65,6 +66,7 @@ python video_dithering.py your_video.mp4 --color
 
 # Try different algorithms
 python video_dithering.py your_video.mp4 -m atkinson --color
+python video_dithering.py your_video.mp4 -m sierra --color
 python video_dithering.py your_video.mp4 -m ordered
 python video_dithering.py your_video.mp4 -m random
 ```
@@ -190,6 +192,17 @@ Implements the error-diffusion algorithm of Jarvis, Judice & Ninke (1976).
 
 ```bash
 python video_dithering.py input.mp4 -m jarvis_judice_ninke --color
+```
+
+### Sierra (`sierra`)
+
+Implements the Sierra-3 error-diffusion algorithm commonly attributed to Frankie Sierra. Its 5x3 kernel diffuses quantization error with weights totaling 32.
+
+**Best for:** Balanced smooth gradients that keep detail  
+**Look:** Finer texture than Jarvis-Judice-Ninke and softer transitions than Floyd-Steinberg
+
+```bash
+python video_dithering.py input.mp4 -m sierra --color
 ```
 
 ### Ordered/Bayer (`ordered`)
@@ -370,6 +383,7 @@ This project is licensed under the MIT License. See the [LICENSE](LICENSE) file 
 - **Floyd-Steinberg algorithm** – Floyd & Steinberg (1976)
 - **Atkinson dithering** – Bill Atkinson, Apple Computer
 - **Jarvis-Judice-Ninke** – Jarvis, Judice & Ninke (1976)
+- **Sierra (Sierra-3) dithering** – Frankie Sierra
 - **Ordered (Bayer) dithering** – Bayer (1973)
 - Built with **OpenCV**, **NumPy**, and **FFmpeg**
 
