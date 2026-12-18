@@ -371,11 +371,13 @@ class TestVideoPipeline(unittest.TestCase):
         self.assertTrue(np.all((frame == 0) | (frame == 255)))
 
     def test_process_video_removes_stale_frames(self):
-        """PNG export should delete older frame_*.png files only."""
+        """PNG export should delete stale frame files, leaving directories and other files."""
         output_dir = os.path.join(self.temp_dir.name, 'frames')
         os.makedirs(output_dir)
         stale_path = os.path.join(output_dir, 'frame_0005.png')
         cv2.imwrite(stale_path, np.zeros((4, 4), dtype=np.uint8))
+        backup_dir = os.path.join(output_dir, 'frame_backup.png')
+        os.makedirs(backup_dir)
         keep_path = os.path.join(output_dir, 'notes.txt')
         with open(keep_path, 'w', encoding='utf-8') as handle:
             handle.write('keep')
@@ -388,9 +390,13 @@ class TestVideoPipeline(unittest.TestCase):
 
         self.assertEqual(frame_count, 2)
         self.assertFalse(os.path.exists(stale_path))
+        self.assertTrue(os.path.isdir(backup_dir))
         self.assertTrue(os.path.exists(keep_path))
         self.assertEqual(
-            sorted(name for name in os.listdir(output_dir) if name.endswith('.png')),
+            sorted(
+                name for name in os.listdir(output_dir)
+                if name.endswith('.png') and os.path.isfile(os.path.join(output_dir, name))
+            ),
             ['frame_0000.png', 'frame_0001.png'],
         )
 
@@ -439,6 +445,25 @@ class TestVideoPipeline(unittest.TestCase):
         self.assertEqual(frame_count, 0)
         self.assertIn('Cannot open video file', stderr.getvalue())
         self.assertFalse(os.path.exists(output_dir))
+
+    def test_process_video_write_failure_returns_zero_without_cleanup(self):
+        """A failed PNG write should return 0, report an error, and keep old frames."""
+        output_dir = os.path.join(self.temp_dir.name, 'write_failure_frames')
+        os.makedirs(output_dir)
+        stale_path = os.path.join(output_dir, 'frame_0005.png')
+        cv2.imwrite(stale_path, np.zeros((4, 4), dtype=np.uint8))
+        stderr = io.StringIO()
+
+        with patch('video_dithering.cv2.imwrite', side_effect=[True, False]), \
+                redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+            frame_count = process_video(
+                self.video_path, output_dir, method='ordered',
+                target_width=8, target_height=8, max_frames=2,
+            )
+
+        self.assertEqual(frame_count, 0)
+        self.assertIn('Failed to write frame', stderr.getvalue())
+        self.assertTrue(os.path.exists(stale_path))
 
     def test_process_video_gif_uses_source_fps_when_fps_not_positive(self):
         """GIF export should fall back to the source frame rate when fps is zero."""
@@ -605,6 +630,19 @@ class TestCommandLineInterface(unittest.TestCase):
 
         self.assertEqual(exit_code, 1)
         self.assertIn('No frames were processed', stderr)
+        self.assertNotIn('Done!', stdout)
+
+    def test_png_write_failure_exits_with_status_one(self):
+        """A failed PNG write should exit 1 without reporting Done."""
+        output_dir = os.path.join(self.temp_dir.name, 'write_failure_frames')
+
+        with patch('video_dithering.cv2.imwrite', return_value=False):
+            exit_code, stdout, stderr = self.run_cli(
+                self.video_path, '-o', output_dir, '-w', '8', '--height', '8',
+            )
+
+        self.assertEqual(exit_code, 1)
+        self.assertIn('Failed to write frame', stderr)
         self.assertNotIn('Done!', stdout)
 
     def test_invalid_numeric_options_exit_with_status_one(self):

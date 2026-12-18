@@ -33,12 +33,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The CLI exits with status 1 when the input cannot be opened or no frames
-  are processed, instead of printing `Done!` and exiting 0.
+- The CLI exits with status 1 when the input cannot be opened, no frames are
+  processed, or a PNG frame cannot be written, instead of printing `Done!` and
+  exiting 0.
 - Negative `--threshold-variance` and `--gif-loop` values are rejected during
   argument validation.
-- PNG export removes existing `frame_*.png` files in the output directory
-  before writing, so shorter re-runs do not leave stale frames behind.
+- PNG export removes stale `frame_*.png` files after the new frames are
+  written, so shorter re-runs do not leave old frames behind.
 
 ## [1.0.1] - 2026-07-01
 

@@ -650,7 +650,8 @@ def process_video(
 
     Returns:
         The number of frames processed and exported. Returns 0 when the
-        input cannot be opened or no frames are decoded.
+        input cannot be opened, no frames are decoded, or a PNG frame cannot
+        be written.
 
     Notes:
         When `export_gif` is True, every dithered frame is kept in memory
@@ -696,11 +697,11 @@ def process_video(
                 else:
                     if frame_count == 0:
                         os.makedirs(output_path, exist_ok=True)
-                        for filename in os.listdir(output_path):
-                            if filename.startswith('frame_') and filename.endswith('.png'):
-                                os.remove(os.path.join(output_path, filename))
                     filename = f"frame_{frame_count:04d}.png"
-                    cv2.imwrite(os.path.join(output_path, filename), dithered)
+                    frame_path = os.path.join(output_path, filename)
+                    if not cv2.imwrite(frame_path, dithered):
+                        print(f"Error: Failed to write frame {frame_path}", file=sys.stderr)
+                        return 0
 
                 frame_count += 1
                 pbar.update(1)
@@ -732,6 +733,16 @@ def process_video(
         )
         print(f"Exported {frame_count} frames as an animated GIF to {output_path}")
     else:
+        exported_frames = {f"frame_{index:04d}.png" for index in range(frame_count)}
+        for filename in os.listdir(output_path):
+            frame_path = os.path.join(output_path, filename)
+            if (
+                filename.startswith('frame_')
+                and filename.endswith('.png')
+                and filename not in exported_frames
+                and os.path.isfile(frame_path)
+            ):
+                os.remove(frame_path)
         print(f"Exported {frame_count} frames to {output_path}")
 
     return frame_count
