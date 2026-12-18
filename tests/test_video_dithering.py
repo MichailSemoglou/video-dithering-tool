@@ -4,6 +4,8 @@ import cv2
 import tempfile
 import os
 import sys
+from importlib.metadata import PackageNotFoundError
+from unittest.mock import patch
 from PIL import Image
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
@@ -15,7 +17,9 @@ from video_dithering import (
     random_dither,
     apply_dithering,
     frame_to_gif_image,
-    DEFAULT_COLOR_PALETTE
+    DEFAULT_COLOR_PALETTE,
+    _resolve_version,
+    __version__,
 )
 
 class TestDitheringMethods(unittest.TestCase):
@@ -125,6 +129,27 @@ class TestDitheringMethods(unittest.TestCase):
         
         for color in unique_colors:
             self.assertTrue(any(np.array_equal(color, p) for p in palette))
+
+class TestVersion(unittest.TestCase):
+
+    def test_module_exposes_version(self):
+        """Test that the module exposes a non-empty version string."""
+        self.assertIsInstance(__version__, str)
+        self.assertTrue(__version__)
+
+    def test_resolve_version_reads_package_metadata(self):
+        """Test that version resolution reads installed package metadata."""
+        with patch('video_dithering.package_version', return_value='1.2.3'):
+            self.assertEqual(_resolve_version(), '1.2.3')
+
+    def test_resolve_version_fallback_without_metadata(self):
+        """Test that version resolution falls back for source checkouts."""
+        with patch(
+            'video_dithering.package_version',
+            side_effect=PackageNotFoundError,
+        ):
+            self.assertEqual(_resolve_version(), '0+unknown')
+
 
 class TestImageProperties(unittest.TestCase):
     

@@ -14,12 +14,24 @@ License: MIT
 import argparse
 import os
 import sys
+from importlib.metadata import PackageNotFoundError, version as package_version
 from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
 from PIL import Image
 from tqdm import tqdm
+
+
+def _resolve_version() -> str:
+    """Resolve the installed package version with a source-checkout fallback."""
+    try:
+        return package_version("video-dithering-tool")
+    except PackageNotFoundError:
+        return "0+unknown"
+
+
+__version__ = _resolve_version()
 
 Color = Tuple[int, int, int]
 

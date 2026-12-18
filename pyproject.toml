@@ -1,0 +1,69 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "video-dithering-tool"
+version = "1.1.0"
+description = "A command-line tool that applies six dithering algorithms to video files frame by frame"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Michail Semoglou" },
+]
+keywords = [
+    "dithering",
+    "video-processing",
+    "image-processing",
+    "command-line",
+]
+classifiers = [
+    "Environment :: Console",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Multimedia :: Graphics",
+    "Topic :: Multimedia :: Video",
+]
+dependencies = [
+    "opencv-python>=4.5.0",
+    "numpy>=1.19.0",
+    "tqdm>=4.60.0",
+    "Pillow>=9.1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+    "coverage>=7.0",
+    "mypy>=1.8",
+    "types-tqdm",
+]
+
+[project.scripts]
+video-dithering = "video_dithering:main"
+
+[project.urls]
+Homepage = "https://github.com/MichailSemoglou/video-dithering-tool"
+Repository = "https://github.com/MichailSemoglou/video-dithering-tool"
+Issues = "https://github.com/MichailSemoglou/video-dithering-tool/issues"
+Changelog = "https://github.com/MichailSemoglou/video-dithering-tool/blob/main/CHANGELOG.md"
+
+[tool.setuptools]
+py-modules = ["video_dithering"]
+
+[tool.coverage.run]
+branch = true
+source = ["."]
+omit = ["tests/*"]
+
+[tool.coverage.report]
+fail_under = 100
+show_missing = true
