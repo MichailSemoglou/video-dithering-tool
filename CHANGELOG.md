@@ -5,6 +5,41 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-18
+
+### Added
+
+- `pyproject.toml` with project metadata, project URLs, runtime and
+  development dependencies, `requires-python = ">=3.10"`, and a
+  `video-dithering` console entry point registered to `video_dithering:main`.
+- GitHub Actions CI workflow that runs the test suite and `mypy` on Python
+  3.10–3.14 for every push and pull request.
+- Sierra (Sierra-3) error-diffusion dithering, available as `sierra` in
+  `apply_dithering` and through the `--method` CLI option.
+- `video_dithering.__version__`, read from installed package metadata so the
+  version declared in `pyproject.toml` is the single source of truth.
+- Tests covering `process_video`, GIF output naming, numeric option
+  validation, and the missing-input and zero-frame exit paths.
+- Expanded tests to 100% statement and branch coverage of `video_dithering.py`,
+  with `coverage` added to the `dev` extra and a 100% threshold enforced in CI.
+
+### Changed
+
+- `process_video` returns the number of exported frames and reports errors on
+  stderr. Argument validation errors also go to stderr.
+- The minimum supported Python version is now 3.10 in `pyproject.toml` and
+  the README installation step.
+- `requirements.txt` no longer lists the standard-library `argparse` package.
+
+### Fixed
+
+- The CLI exits with status 1 when the input cannot be opened or no frames
+  are processed, instead of printing `Done!` and exiting 0.
+- Negative `--threshold-variance` and `--gif-loop` values are rejected during
+  argument validation.
+- PNG export removes existing `frame_*.png` files in the output directory
+  before writing, so shorter re-runs do not leave stale frames behind.
+
 ## [1.0.1] - 2026-07-01
 
 ### Fixed
