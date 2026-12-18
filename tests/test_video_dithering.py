@@ -55,6 +55,19 @@ class TestDitheringMethods(unittest.TestCase):
         self.assertEqual(result.dtype, np.uint8)
         self.assertTrue(np.all((result == 0) | (result == 255)))
         
+    def test_atkinson_dither_color(self):
+        """Test Atkinson dithering on color image"""
+        palette = [(0, 0, 0), (255, 255, 255), (255, 0, 0), (0, 255, 0)]
+        result = atkinson_dither(
+            self.color_image, dither_strength=1.0, is_color=True, palette=palette,
+        )
+
+        self.assertEqual(result.shape, self.color_image.shape)
+        self.assertEqual(result.dtype, np.uint8)
+        unique_colors = np.unique(result.reshape(-1, 3), axis=0)
+        for color in unique_colors:
+            self.assertTrue(any(np.array_equal(color, p) for p in palette))
+
     def test_jarvis_judice_ninke_dither(self):
         """Test Jarvis-Judice-Ninke dithering"""
         result = jarvis_judice_ninke_dither(self.grayscale_image, dither_strength=1.0)
@@ -63,6 +76,19 @@ class TestDitheringMethods(unittest.TestCase):
         self.assertEqual(result.dtype, np.uint8)
         self.assertTrue(np.all((result == 0) | (result == 255)))
         
+    def test_jarvis_judice_ninke_dither_color(self):
+        """Test Jarvis-Judice-Ninke dithering on color image"""
+        palette = [(0, 0, 0), (255, 255, 255), (255, 0, 0), (0, 255, 0)]
+        result = jarvis_judice_ninke_dither(
+            self.color_image, dither_strength=1.0, is_color=True, palette=palette,
+        )
+
+        self.assertEqual(result.shape, self.color_image.shape)
+        self.assertEqual(result.dtype, np.uint8)
+        unique_colors = np.unique(result.reshape(-1, 3), axis=0)
+        for color in unique_colors:
+            self.assertTrue(any(np.array_equal(color, p) for p in palette))
+
     def test_sierra_dither_grayscale(self):
         """Test Sierra-3 dithering on grayscale image"""
         result = sierra_dither(self.grayscale_image, dither_strength=1.0)
@@ -92,6 +118,19 @@ class TestDitheringMethods(unittest.TestCase):
             self.assertEqual(result.dtype, np.uint8)
             self.assertTrue(np.all((result == 0) | (result == 255)))
 
+    def test_ordered_dither_color_two_color_palette(self):
+        """Ordered dithering with a 2-color palette should map pixels to black or white"""
+        palette = [(0, 0, 0), (255, 255, 255)]
+        result = ordered_dither(
+            self.color_image, matrix_size=4, is_color=True, palette=palette,
+        )
+
+        self.assertEqual(result.shape, self.color_image.shape)
+        self.assertEqual(result.dtype, np.uint8)
+        unique_colors = np.unique(result.reshape(-1, 3), axis=0)
+        for color in unique_colors:
+            self.assertTrue(any(np.array_equal(color, p) for p in palette))
+
     def test_ordered_dither_color_multi_color_palette_uses_threshold(self):
         """Ordered dithering with a >2-color palette should vary by pixel position.
 
@@ -118,6 +157,19 @@ class TestDitheringMethods(unittest.TestCase):
         self.assertEqual(result.dtype, np.uint8)
         self.assertTrue(np.all((result == 0) | (result == 255)))
         
+    def test_random_dither_color(self):
+        """Test random dithering on color image"""
+        palette = [(0, 0, 0), (255, 255, 255), (255, 0, 0), (0, 255, 0)]
+        result = random_dither(
+            self.color_image, threshold_variance=50, is_color=True, palette=palette,
+        )
+
+        self.assertEqual(result.shape, self.color_image.shape)
+        self.assertEqual(result.dtype, np.uint8)
+        unique_colors = np.unique(result.reshape(-1, 3), axis=0)
+        for color in unique_colors:
+            self.assertTrue(any(np.array_equal(color, p) for p in palette))
+
     def test_apply_dithering_method_selection(self):
         """Test apply_dithering function with different methods"""
         methods = ['floyd_steinberg', 'atkinson', 'jarvis_judice_ninke', 'sierra', 'ordered', 'random']
