@@ -2,9 +2,10 @@
 """Video Dithering Tool.
 
 A command-line tool for applying dithering effects to video files, supporting
-both grayscale and color processing with five dithering algorithms:
+both grayscale and color processing with six dithering algorithms:
 Floyd-Steinberg (Floyd & Steinberg, 1976), Atkinson, Jarvis-Judice-Ninke
-(Jarvis, Judice & Ninke, 1976), ordered (Bayer, 1973), and random dithering.
+(Jarvis, Judice & Ninke, 1976), Sierra (Sierra-3), ordered (Bayer, 1973), and
+random dithering.
 Output is either a sequence of PNG frames or a single animated GIF.
 
 Author: Michail Semoglou
@@ -289,6 +290,100 @@ def jarvis_judice_ninke_dither(
     return np.clip(img, 0, 255).astype(np.uint8)
 
 
+def sierra_dither(
+    image: np.ndarray,
+    dither_strength: float = 1.0,
+    is_color: bool = False,
+    palette: Optional[List[Color]] = None,
+) -> np.ndarray:
+    """Apply Sierra (Sierra-3) error-diffusion dithering.
+
+    Diffuses error across a 5x3 neighborhood with weights totaling 32,
+    giving smoother gradients than Floyd-Steinberg while preserving more
+    detail than Jarvis-Judice-Ninke. The sequential error propagation is
+    why the loop below is not vectorized.
+
+    Args:
+        image: Grayscale (height, width) or color BGR (height, width, 3)
+            array of dtype uint8.
+        dither_strength: Fraction of the quantization error diffused to
+            neighboring pixels, in the range 0.0 to 1.0.
+        is_color: Whether `image` is a color (BGR) image rather than
+            grayscale.
+        palette: Candidate BGR colors to quantize to when `is_color` is
+            True. Defaults to `DEFAULT_COLOR_PALETTE` when not provided.
+
+    Returns:
+        The dithered image as a uint8 array with the same shape as `image`.
+    """
+    if palette is None:
+        palette = DEFAULT_COLOR_PALETTE
+
+    img = image.astype(np.float32)
+
+    if is_color:
+        h, w, _ = img.shape
+        for y in range(h):
+            for x in range(w):
+                old_pixel = img[y, x].copy()
+                distances = [np.linalg.norm(old_pixel - np.array(color)) for color in palette]
+                new_pixel = np.array(palette[np.argmin(distances)], dtype=np.float32)
+                img[y, x] = new_pixel
+                error = (old_pixel - new_pixel) * dither_strength
+
+                if x + 1 < w:
+                    img[y, x + 1] += error * 5 / 32
+                if x + 2 < w:
+                    img[y, x + 2] += error * 3 / 32
+                if y + 1 < h:
+                    if x > 1:
+                        img[y + 1, x - 2] += error * 2 / 32
+                    if x > 0:
+                        img[y + 1, x - 1] += error * 4 / 32
+                    img[y + 1, x] += error * 5 / 32
+                    if x + 1 < w:
+                        img[y + 1, x + 1] += error * 4 / 32
+                    if x + 2 < w:
+                        img[y + 1, x + 2] += error * 2 / 32
+                if y + 2 < h:
+                    if x > 0:
+                        img[y + 2, x - 1] += error * 2 / 32
+                    img[y + 2, x] += error * 3 / 32
+                    if x + 1 < w:
+                        img[y + 2, x + 1] += error * 2 / 32
+    else:
+        h, w = img.shape
+        for y in range(h):
+            for x in range(w):
+                old_pixel = img[y, x]
+                new_value = 255 if old_pixel > 128 else 0
+                img[y, x] = new_value
+                error = (old_pixel - new_value) * dither_strength
+
+                if x + 1 < w:
+                    img[y, x + 1] += error * 5 / 32
+                if x + 2 < w:
+                    img[y, x + 2] += error * 3 / 32
+                if y + 1 < h:
+                    if x > 1:
+                        img[y + 1, x - 2] += error * 2 / 32
+                    if x > 0:
+                        img[y + 1, x - 1] += error * 4 / 32
+                    img[y + 1, x] += error * 5 / 32
+                    if x + 1 < w:
+                        img[y + 1, x + 1] += error * 4 / 32
+                    if x + 2 < w:
+                        img[y + 1, x + 2] += error * 2 / 32
+                if y + 2 < h:
+                    if x > 0:
+                        img[y + 2, x - 1] += error * 2 / 32
+                    img[y + 2, x] += error * 3 / 32
+                    if x + 1 < w:
+                        img[y + 2, x + 1] += error * 2 / 32
+
+    return np.clip(img, 0, 255).astype(np.uint8)
+
+
 def ordered_dither(
     image: np.ndarray,
     matrix_size: int = 4,
@@ -444,7 +539,7 @@ def apply_dithering(
         image: Grayscale (height, width) or color BGR (height, width, 3)
             array of dtype uint8.
         method: One of 'floyd_steinberg', 'atkinson', 'jarvis_judice_ninke',
-            'ordered', or 'random'.
+            'sierra', 'ordered', or 'random'.
         is_color: Whether `image` is a color (BGR) image rather than
             grayscale.
         **kwargs: Extra arguments forwarded to the chosen dithering
@@ -463,6 +558,8 @@ def apply_dithering(
         return atkinson_dither(image, is_color=is_color, **kwargs)
     elif method == 'jarvis_judice_ninke':
         return jarvis_judice_ninke_dither(image, is_color=is_color, **kwargs)
+    elif method == 'sierra':
+        return sierra_dither(image, is_color=is_color, **kwargs)
     elif method == 'ordered':
         return ordered_dither(image, is_color=is_color, **kwargs)
     elif method == 'random':
@@ -646,7 +743,10 @@ def parse_arguments() -> argparse.Namespace:
 
     parser.add_argument(
         '-m', '--method',
-        choices=['floyd_steinberg', 'atkinson', 'jarvis_judice_ninke', 'ordered', 'random'],
+        choices=[
+            'floyd_steinberg', 'atkinson', 'jarvis_judice_ninke',
+            'sierra', 'ordered', 'random',
+        ],
         default='floyd_steinberg',
         help='Dithering method (default: floyd_steinberg)',
     )
@@ -738,7 +838,9 @@ def main() -> None:
     print()
 
     dither_params: Dict[str, Any] = {}
-    if args.method in ['floyd_steinberg', 'atkinson', 'jarvis_judice_ninke']:
+    if args.method in [
+        'floyd_steinberg', 'atkinson', 'jarvis_judice_ninke', 'sierra',
+    ]:
         dither_params['dither_strength'] = args.dither_strength
     elif args.method == 'ordered':
         dither_params['matrix_size'] = args.matrix_size

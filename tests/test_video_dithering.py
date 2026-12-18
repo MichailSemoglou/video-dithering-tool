@@ -13,6 +13,7 @@ from video_dithering import (
     floyd_steinberg_dither,
     atkinson_dither,
     jarvis_judice_ninke_dither,
+    sierra_dither,
     ordered_dither,
     random_dither,
     apply_dithering,
@@ -62,6 +63,26 @@ class TestDitheringMethods(unittest.TestCase):
         self.assertEqual(result.dtype, np.uint8)
         self.assertTrue(np.all((result == 0) | (result == 255)))
         
+    def test_sierra_dither_grayscale(self):
+        """Test Sierra-3 dithering on grayscale image"""
+        result = sierra_dither(self.grayscale_image, dither_strength=1.0)
+
+        self.assertEqual(result.shape, self.grayscale_image.shape)
+        self.assertEqual(result.dtype, np.uint8)
+        self.assertTrue(np.all((result == 0) | (result == 255)))
+
+    def test_sierra_dither_color(self):
+        """Test Sierra-3 dithering on color image"""
+        palette = [(0, 0, 0), (255, 255, 255), (255, 0, 0), (0, 255, 0)]
+        result = sierra_dither(self.color_image, dither_strength=1.0,
+                               is_color=True, palette=palette)
+
+        self.assertEqual(result.shape, self.color_image.shape)
+        self.assertEqual(result.dtype, np.uint8)
+        unique_colors = np.unique(result.reshape(-1, 3), axis=0)
+        for color in unique_colors:
+            self.assertTrue(any(np.array_equal(color, p) for p in palette))
+
     def test_ordered_dither(self):
         """Test ordered dithering with different matrix sizes"""
         for matrix_size in [2, 4, 8]:
@@ -99,7 +120,7 @@ class TestDitheringMethods(unittest.TestCase):
         
     def test_apply_dithering_method_selection(self):
         """Test apply_dithering function with different methods"""
-        methods = ['floyd_steinberg', 'atkinson', 'jarvis_judice_ninke', 'ordered', 'random']
+        methods = ['floyd_steinberg', 'atkinson', 'jarvis_judice_ninke', 'sierra', 'ordered', 'random']
         
         for method in methods:
             result = apply_dithering(self.grayscale_image, method)
