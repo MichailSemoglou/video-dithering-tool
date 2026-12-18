@@ -625,7 +625,7 @@ def process_video(
     fps: int = 30,
     gif_loop: int = 0,
     **dither_params: Any,
-) -> None:
+) -> int:
     """Dither a video's frames and export them as PNG frames or an animated GIF.
 
     Args:
@@ -648,6 +648,10 @@ def process_video(
             (for example `dither_strength`, `matrix_size`,
             `threshold_variance`, or `palette`).
 
+    Returns:
+        The number of frames processed and exported. Returns 0 when the
+        input cannot be opened or no frames are decoded.
+
     Notes:
         When `export_gif` is True, every dithered frame is kept in memory
         (as a palette-mode PIL image) until all frames are processed, since
@@ -656,17 +660,14 @@ def process_video(
         `target_width * target_height * max_frames`; lower `max_frames` or
         the target resolution for long clips if memory is constrained.
     """
-    if export_gif:
-        parent_dir = os.path.dirname(output_path)
-        if parent_dir:
-            os.makedirs(parent_dir, exist_ok=True)
-    else:
-        os.makedirs(output_path, exist_ok=True)
+    if not os.path.isfile(input_path):
+        print(f"Error: Cannot open video file {input_path}", file=sys.stderr)
+        return 0
 
     cap = cv2.VideoCapture(input_path)
     if not cap.isOpened():
-        print(f"Error: Cannot open video file {input_path}")
-        return
+        print(f"Error: Cannot open video file {input_path}", file=sys.stderr)
+        return 0
 
     frame_count = 0
     gif_frames: List[Image.Image] = []
@@ -693,6 +694,11 @@ def process_video(
                 if export_gif:
                     gif_frames.append(frame_to_gif_image(dithered, is_color, dither_params.get('palette')))
                 else:
+                    if frame_count == 0:
+                        os.makedirs(output_path, exist_ok=True)
+                        for filename in os.listdir(output_path):
+                            if filename.startswith('frame_') and filename.endswith('.png'):
+                                os.remove(os.path.join(output_path, filename))
                     filename = f"frame_{frame_count:04d}.png"
                     cv2.imwrite(os.path.join(output_path, filename), dithered)
 
@@ -701,11 +707,14 @@ def process_video(
     finally:
         cap.release()
 
-    if export_gif:
-        if not gif_frames:
-            print("Error: No frames were processed, GIF was not created")
-            return
+    if frame_count == 0:
+        print(f"Error: No frames were processed from {input_path}", file=sys.stderr)
+        return 0
 
+    if export_gif:
+        parent_dir = os.path.dirname(output_path)
+        if parent_dir:
+            os.makedirs(parent_dir, exist_ok=True)
         if fps > 0:
             duration_ms = int(1000 / fps)
         elif video_fps > 0:
@@ -724,6 +733,8 @@ def process_video(
         print(f"Exported {frame_count} frames as an animated GIF to {output_path}")
     else:
         print(f"Exported {frame_count} frames to {output_path}")
+
+    return frame_count
 
 
 def parse_arguments() -> argparse.Namespace:

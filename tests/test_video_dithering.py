@@ -4,8 +4,10 @@ import cv2
 import tempfile
 import os
 import sys
+import io
+from contextlib import redirect_stderr, redirect_stdout
 from importlib.metadata import PackageNotFoundError
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from PIL import Image
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
@@ -18,6 +20,7 @@ from video_dithering import (
     random_dither,
     apply_dithering,
     frame_to_gif_image,
+    process_video,
     DEFAULT_COLOR_PALETTE,
     _resolve_version,
     __version__,
@@ -319,6 +322,191 @@ class TestGifExport(unittest.TestCase):
 
         self.assertIsInstance(gif_image, Image.Image)
         self.assertLessEqual(len(gif_image.getcolors(maxcolors=256)), len(DEFAULT_COLOR_PALETTE))
+
+def write_test_video(path, frame_count=3, width=16, height=16, fps=10.0):
+    """Write a small synthetic AVI video for pipeline and CLI tests."""
+    fourcc = cv2.VideoWriter_fourcc(*'MJPG')
+    writer = cv2.VideoWriter(path, fourcc, fps, (width, height))
+    if not writer.isOpened():
+        writer.release()
+        raise RuntimeError(f"OpenCV could not create a test video at {path}")
+
+    try:
+        for index in range(frame_count):
+            shade = 32 + (index * 192 // max(frame_count - 1, 1))
+            frame = np.full((height, width, 3), shade, dtype=np.uint8)
+            writer.write(frame)
+    finally:
+        writer.release()
+
+
+class TestVideoPipeline(unittest.TestCase):
+
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.video_path = os.path.join(self.temp_dir.name, 'input.avi')
+        write_test_video(self.video_path)
+
+    def test_process_video_exports_png_frames(self):
+        """process_video should write one PNG per frame and return the count."""
+        output_dir = os.path.join(self.temp_dir.name, 'frames')
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            frame_count = process_video(
+                self.video_path, output_dir, method='ordered',
+                target_width=8, target_height=8, max_frames=2,
+            )
+
+        self.assertEqual(frame_count, 2)
+        self.assertEqual(
+            sorted(os.listdir(output_dir)),
+            ['frame_0000.png', 'frame_0001.png'],
+        )
+        frame_path = os.path.join(output_dir, 'frame_0000.png')
+        frame = cv2.imread(frame_path, cv2.IMREAD_UNCHANGED)
+        self.assertEqual(frame.shape, (8, 8))
+        self.assertTrue(np.all((frame == 0) | (frame == 255)))
+
+    def test_process_video_removes_stale_frames(self):
+        """PNG export should delete older frame_*.png files only."""
+        output_dir = os.path.join(self.temp_dir.name, 'frames')
+        os.makedirs(output_dir)
+        stale_path = os.path.join(output_dir, 'frame_0005.png')
+        cv2.imwrite(stale_path, np.zeros((4, 4), dtype=np.uint8))
+        keep_path = os.path.join(output_dir, 'notes.txt')
+        with open(keep_path, 'w', encoding='utf-8') as handle:
+            handle.write('keep')
+
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            frame_count = process_video(
+                self.video_path, output_dir, method='ordered',
+                target_width=8, target_height=8, max_frames=2,
+            )
+
+        self.assertEqual(frame_count, 2)
+        self.assertFalse(os.path.exists(stale_path))
+        self.assertTrue(os.path.exists(keep_path))
+        self.assertEqual(
+            sorted(name for name in os.listdir(output_dir) if name.endswith('.png')),
+            ['frame_0000.png', 'frame_0001.png'],
+        )
+
+    def test_process_video_exports_gif(self):
+        """GIF export should write an animated file with the processed frames."""
+        gif_path = os.path.join(self.temp_dir.name, 'output.gif')
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            frame_count = process_video(
+                self.video_path, gif_path, method='ordered',
+                target_width=8, target_height=8, max_frames=2,
+                export_gif=True, fps=10,
+            )
+
+        self.assertEqual(frame_count, 2)
+        self.assertTrue(os.path.isfile(gif_path))
+        with Image.open(gif_path) as gif:
+            self.assertEqual(gif.size, (8, 8))
+            self.assertEqual(gif.n_frames, 2)
+
+    def test_process_video_color_mode(self):
+        """process_video should keep color frames when is_color is True."""
+        output_dir = os.path.join(self.temp_dir.name, 'color_frames')
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            frame_count = process_video(
+                self.video_path, output_dir, method='ordered',
+                target_width=8, target_height=8, max_frames=2,
+                is_color=True,
+            )
+
+        self.assertEqual(frame_count, 2)
+        frame_path = os.path.join(output_dir, 'frame_0000.png')
+        frame = cv2.imread(frame_path, cv2.IMREAD_UNCHANGED)
+        self.assertEqual(frame.shape, (8, 8, 3))
+
+    def test_process_video_capture_open_failure_returns_zero(self):
+        """A file that OpenCV cannot open should return 0 and report the error."""
+        output_dir = os.path.join(self.temp_dir.name, 'unopenable_frames')
+        stderr = io.StringIO()
+        fake_capture = MagicMock()
+        fake_capture.isOpened.return_value = False
+
+        with patch('video_dithering.cv2.VideoCapture', return_value=fake_capture), \
+                redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+            frame_count = process_video(self.video_path, output_dir)
+
+        self.assertEqual(frame_count, 0)
+        self.assertIn('Cannot open video file', stderr.getvalue())
+        self.assertFalse(os.path.exists(output_dir))
+
+    def test_process_video_gif_uses_source_fps_when_fps_not_positive(self):
+        """GIF export should fall back to the source frame rate when fps is zero."""
+        gif_path = os.path.join(self.temp_dir.name, 'source_fps.gif')
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            frame_count = process_video(
+                self.video_path, gif_path, method='ordered',
+                target_width=8, target_height=8, max_frames=2,
+                export_gif=True, fps=0,
+            )
+
+        self.assertEqual(frame_count, 2)
+        with Image.open(gif_path) as gif:
+            self.assertEqual(gif.n_frames, 2)
+            self.assertEqual(gif.info.get('duration'), 100)
+
+    def test_process_video_gif_falls_back_to_30_fps(self):
+        """GIF export should use 30 fps when both fps and source frame rate are zero."""
+        gif_path = os.path.join(self.temp_dir.name, 'fallback_fps.gif')
+        black_frame = np.zeros((8, 8, 3), dtype=np.uint8)
+        white_frame = np.full((8, 8, 3), 255, dtype=np.uint8)
+        fake_capture = MagicMock()
+        fake_capture.isOpened.return_value = True
+        fake_capture.get.return_value = 0.0
+        fake_capture.read.side_effect = [
+            (True, black_frame), (True, white_frame), (False, None),
+        ]
+
+        with patch('video_dithering.cv2.VideoCapture', return_value=fake_capture), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            frame_count = process_video(
+                self.video_path, gif_path, method='ordered',
+                target_width=8, target_height=8, max_frames=2,
+                export_gif=True, fps=0,
+            )
+
+        self.assertEqual(frame_count, 2)
+        with Image.open(gif_path) as gif:
+            self.assertEqual(gif.n_frames, 2)
+            self.assertEqual(gif.info.get('duration'), 30)
+
+    def test_process_video_missing_input_returns_zero(self):
+        """A missing input should return 0, report the error, and write nothing."""
+        missing_path = os.path.join(self.temp_dir.name, 'missing.avi')
+        output_dir = os.path.join(self.temp_dir.name, 'missing_frames')
+        stderr = io.StringIO()
+
+        with redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+            frame_count = process_video(missing_path, output_dir)
+
+        self.assertEqual(frame_count, 0)
+        self.assertIn('Cannot open video file', stderr.getvalue())
+        self.assertFalse(os.path.exists(output_dir))
+
+    def test_process_video_empty_video_returns_zero(self):
+        """A video with no decodable frames should return 0 and leave output untouched."""
+        empty_path = os.path.join(self.temp_dir.name, 'empty.avi')
+        write_test_video(empty_path, frame_count=0)
+        output_dir = os.path.join(self.temp_dir.name, 'empty_frames')
+        os.makedirs(output_dir)
+        stale_path = os.path.join(output_dir, 'frame_0000.png')
+        cv2.imwrite(stale_path, np.zeros((4, 4), dtype=np.uint8))
+        stderr = io.StringIO()
+
+        with redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+            frame_count = process_video(empty_path, output_dir)
+
+        self.assertEqual(frame_count, 0)
+        self.assertIn('No frames were processed', stderr.getvalue())
+        self.assertTrue(os.path.exists(stale_path))
+
 
 if __name__ == '__main__':
     unittest.main()
