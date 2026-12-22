@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/MichailSemoglou/video-dithering-tool/security/advisories/new
+    about: Report security problems privately instead of opening a public issue.
+  - name: Contributing guide
+    url: https://github.com/MichailSemoglou/video-dithering-tool/blob/main/CONTRIBUTING.md
+    about: Read how to report bugs and suggest features. The maintainer develops and maintains this project.

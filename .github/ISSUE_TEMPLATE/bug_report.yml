@@ -1,0 +1,61 @@
+name: Bug report
+description: Report a problem with the tool
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not include secrets, private video content, or personal data in this report.
+        Report security vulnerabilities privately as described in SECURITY.md.
+  - type: input
+    id: version
+    attributes:
+      label: Package version
+      description: Output of `python -m pip show video-dithering-tool` or the commit hash.
+      placeholder: "1.2.0"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Operating system, Python version, FFmpeg version if applicable, and install method.
+      placeholder: "macOS 15, Python 3.13, FFmpeg 8.0, pip install ."
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command or code
+      description: The exact command or Python call that triggers the problem.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: reproducer
+    attributes:
+      label: Reproducer
+      description: Steps, input video properties (resolution, frame rate, codec, and audio), and the smallest clip that shows the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include the full error message or log output. Remove secrets and personal paths.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Anything else relevant, such as whether the problem also occurs with another method or export format.
+    validations:
+      required: false
