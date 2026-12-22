@@ -1671,6 +1671,46 @@ class TestVideoPipeline(unittest.TestCase):
         self.assertIn('disk full', stderr.getvalue())
         popen.assert_not_called()
 
+    def test_process_video_mp4_stderr_capture_failure_returns_zero(self):
+        """Failure to create the FFmpeg stderr capture should remove the temp MP4."""
+        output_path = os.path.join(self.temp_dir.name, 'capture_failure.mp4')
+        stderr = io.StringIO()
+        real_mkstemp = tempfile.mkstemp
+        temp_paths = []
+
+        def record_mkstemp(*args, **kwargs):
+            fd, path = real_mkstemp(*args, **kwargs)
+            temp_paths.append(path)
+            return fd, path
+
+        with (
+            patch(
+                'video_dithering.tempfile.mkstemp',
+                side_effect=record_mkstemp,
+            ),
+            patch(
+                'video_dithering.tempfile.TemporaryFile',
+                side_effect=OSError('cannot capture stderr'),
+            ),
+            patch('video_dithering.subprocess.Popen') as popen,
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(stderr),
+        ):
+            frame_count = process_video(
+                self.video_path,
+                output_path,
+                method='ordered',
+                target_width=8,
+                target_height=8,
+                max_frames=1,
+            )
+        self.assertEqual(frame_count, 0)
+        self.assertIn('temporary file', stderr.getvalue())
+        self.assertIn('cannot capture stderr', stderr.getvalue())
+        popen.assert_not_called()
+        self.assertEqual(len(temp_paths), 1)
+        self.assertFalse(os.path.exists(temp_paths[0]))
+
     def test_process_video_mp4_mux_failure_reports_error(self):
         """A failing FFmpeg mux pass should return 0 and report its stderr."""
         output_path = os.path.join(self.temp_dir.name, 'mux_failed.mp4')
@@ -1723,6 +1763,43 @@ class TestVideoPipeline(unittest.TestCase):
         self.assertIn('ffmpeg could not be started', stderr.getvalue())
         self.assertIn('ffmpeg gone', stderr.getvalue())
         self.assertEqual(len(fake_popen.calls), 2)
+        self.assertFalse(os.path.exists(fake_popen.calls[0][0][-1]))
+
+    def test_process_video_mp4_mux_stderr_capture_failure_reports_error(self):
+        """Failure to create the mux stderr capture should report an error."""
+        output_path = os.path.join(self.temp_dir.name, 'mux_capture_failed.mp4')
+        fake_popen = FakePopen(FakeProcess())
+        real_temporary_file = tempfile.TemporaryFile
+        capture_calls = []
+
+        def open_capture():
+            capture_calls.append(1)
+            if len(capture_calls) == 1:
+                return real_temporary_file()
+            raise OSError('mux capture failed')
+
+        stderr = io.StringIO()
+        with (
+            patch(
+                'video_dithering.tempfile.TemporaryFile',
+                side_effect=open_capture,
+            ),
+            patch('video_dithering.subprocess.Popen', fake_popen),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(stderr),
+        ):
+            frame_count = process_video(
+                self.video_path,
+                output_path,
+                method='ordered',
+                target_width=8,
+                target_height=8,
+                max_frames=2,
+            )
+        self.assertEqual(frame_count, 0)
+        self.assertIn('temporary file', stderr.getvalue())
+        self.assertIn('mux capture failed', stderr.getvalue())
+        self.assertEqual(len(fake_popen.calls), 1)
         self.assertFalse(os.path.exists(fake_popen.calls[0][0][-1]))
 
     @unittest.skipUnless(
@@ -1816,6 +1893,53 @@ class TestVideoPipeline(unittest.TestCase):
             text=True,
         )
         self.assertEqual(video_probe.stdout.strip(), 'h264')
+
+    @unittest.skipUnless(
+        shutil.which('ffmpeg') and shutil.which('ffprobe'),
+        'ffmpeg and ffprobe are required',
+    )
+    def test_process_video_mp4_real_ffmpeg_reports_incompatible_audio(self):
+        """Audio codecs the MP4 container rejects should surface a mux error."""
+        source_path = os.path.join(self.temp_dir.name, 'mulaw_audio.mov')
+        subprocess.run(
+            [
+                'ffmpeg',
+                '-y',
+                '-loglevel',
+                'error',
+                '-f',
+                'lavfi',
+                '-i',
+                'color=c=gray:s=16x16:r=10:d=0.3',
+                '-f',
+                'lavfi',
+                '-i',
+                'sine=frequency=440:duration=0.3',
+                '-c:v',
+                'libx264',
+                '-pix_fmt',
+                'yuv420p',
+                '-c:a',
+                'pcm_mulaw',
+                '-shortest',
+                source_path,
+            ],
+            check=True,
+        )
+        output_path = os.path.join(self.temp_dir.name, 'mulaw_audio_out.mp4')
+        stderr = io.StringIO()
+
+        with redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+            frame_count = process_video(
+                source_path,
+                output_path,
+                method='ordered',
+                target_width=8,
+                target_height=8,
+            )
+
+        self.assertEqual(frame_count, 0)
+        self.assertIn('ffmpeg failed to mux audio into', stderr.getvalue())
 
     @unittest.skipUnless(
         shutil.which('ffmpeg') and shutil.which('ffprobe'),

@@ -1226,7 +1226,12 @@ class _MP4StreamWriter:
             temp_path,
         ]
         # The capture stays open while FFmpeg streams frames and is read in finish().
-        stderr_file = cast(BinaryIO, tempfile.TemporaryFile())  # noqa: SIM115
+        try:
+            stderr_file = cast(BinaryIO, tempfile.TemporaryFile())  # noqa: SIM115
+        except OSError as exc:
+            self._remove_temp()
+            self._error = f'Error: could not create a temporary file for ffmpeg: {exc}'
+            return False
         try:
             process = subprocess.Popen(
                 command,
@@ -1282,7 +1287,10 @@ class _MP4StreamWriter:
             self._output_path,
         ]
         # The capture stays open until the mux process exits and is then read.
-        stderr_file = cast(BinaryIO, tempfile.TemporaryFile())  # noqa: SIM115
+        try:
+            stderr_file = cast(BinaryIO, tempfile.TemporaryFile())  # noqa: SIM115
+        except OSError as exc:
+            return f'Error: could not create a temporary file for ffmpeg: {exc}'
         try:
             process = subprocess.Popen(
                 command,
