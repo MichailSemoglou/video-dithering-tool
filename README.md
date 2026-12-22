@@ -333,7 +333,9 @@ python video_dithering.py input.mp4 -o dithered.mp4 -m ordered --scale 2
 python video_dithering.py input.mp4 -o clip.mp4 --start 0:10 --duration 5 --color
 ```
 
-Frames are streamed to FFmpeg as raw video, so memory use does not grow with the number of frames. The output uses the source frame rate by default; pass `--fps` to override it. When the source contains an audio track, it is copied into the MP4 unchanged and trimmed to the duration of the exported video. Because H.264 uses `yuv420p`, the output width and height after `--scale` must both be even; PNG and GIF exports accept odd dimensions.
+Frames are streamed to FFmpeg as raw video, so memory use does not grow with the number of frames. The output uses the source frame rate by default; pass `--fps` to override it. Overriding the frame rate changes the video playback speed while copied audio keeps its original timing, so audio can drift out of sync and end early.
+
+When the source contains an audio track, it is copied into the MP4 unchanged and trimmed to the duration of the exported video. The audio codec must be one that the MP4 container supports, such as AAC. If FFmpeg cannot copy the audio, the export fails with a mux error after the video has been encoded; convert incompatible audio to AAC before export. Because H.264 uses `yuv420p`, the output width and height after `--scale` must both be even; PNG and GIF exports accept odd dimensions.
 
 FFmpeg must be installed and on `PATH` for MP4 export; the export is tested with FFmpeg 7.1.1. If it cannot be started, the tool reports an error naming `ffmpeg`. PNG frame and GIF exports remain independent of FFmpeg.
 
