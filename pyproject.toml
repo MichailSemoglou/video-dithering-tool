@@ -34,17 +34,17 @@ classifiers = [
     "Topic :: Multimedia :: Video",
 ]
 dependencies = [
-    "opencv-python>=4.5.0",
-    "numpy>=1.19.0",
+    "opencv-python>=5.1.0.95",
+    "numpy>=2.2.6",
     "tqdm>=4.60.0",
-    "Pillow>=9.1.0",
+    "Pillow>=12.3.0",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=7.0",
+    "pytest>=9.2.0",
     "coverage>=7.0",
-    "mypy>=1.8",
+    "mypy>=2.5.0",
     "types-tqdm",
     "ruff>=0.6",
     "build>=1.2",
