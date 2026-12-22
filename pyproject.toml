@@ -34,7 +34,7 @@ classifiers = [
     "Topic :: Multimedia :: Video",
 ]
 dependencies = [
-    "opencv-python>=4.5.0",
+    "opencv-python>=5.1.0.95",
     "numpy>=1.19.0",
     "tqdm>=4.60.0",
     "Pillow>=9.1.0",
