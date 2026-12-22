@@ -5,6 +5,53 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-22
+
+### Added
+
+- Sierra Lite error-diffusion dithering is available as `sierra_lite` in
+  `apply_dithering` and through the `--method` CLI option, bringing the tool to
+  seven algorithms.
+- Method comparison images in the README show a still from COCO val2017
+  image 000000292908 (CC BY 2.0) rendered with each of the seven algorithms at
+  a fixed resolution and palette, in grayscale and color. Random dithering uses
+  seed 42, and `scripts/generate_showcase.py` regenerates both images.
+- Passing a `.mp4` path to `-o/--output` without `--gif` encodes an H.264 MP4
+  directly through FFmpeg, copying the source audio track through when present.
+  When FFmpeg is not on `PATH`, the error names `ffmpeg`; PNG and GIF exports
+  do not call FFmpeg.
+- `--start` and `--duration` select a section of the input, given in seconds
+  or `MM:SS` format.
+- `--scale N` enlarges dithered frames by an integer factor with
+  nearest-neighbor interpolation after dithering. PNG, GIF, and MP4 exports
+  apply it.
+- When `--frames` stops before the end of the input, the tool prints a notice
+  reporting how many frames were left unprocessed.
+- Random dithering is reproducible with the `--seed` CLI option or the
+  `seed` argument of `random_dither`. Runs without a seed keep drawing fresh
+  randomness.
+- The package ships a `py.typed` marker so type checkers use the inline
+  annotations in `video_dithering.py`.
+- `REFERENCES.md` lists the algorithm papers, attribution notes, software
+  documentation, and format specifications behind the tool in IEEE numbered
+  citation format.
+
+### Changed
+
+- Installation instructions now install the package with `pip install .`
+  (or `pip install -e ".[dev]"` for development). The separate
+  `requirements.txt` file is removed, and `pyproject.toml` is the only
+  dependency source.
+- `--fps` now defaults to the source video’s frame rate for GIF timing, MP4
+  output, and the printed PNG assembly command. Pass `--fps` to override it;
+  sources without a readable frame rate fall back to 30 fps.
+- GIF export writes frames one at a time instead of keeping every frame in
+  memory, so memory use no longer scales with the frame count. Frames still
+  map exactly onto the dithering palette without `palettegen` re-quantization.
+- README now explains that input decoding follows the installed OpenCV build,
+  lists MP4, AVI, MOV, MKV, WMV, and FLV as common examples, and documents
+  FFmpeg 7.1.1 as the tested version for direct MP4 export.
+
 ## [1.1.0] - 2026-12-18
 
 ### Added
@@ -47,8 +94,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Fixed `ordered_dither` ignoring the Bayer threshold for palettes with more
   than two colors. The threshold is now applied as a Bayer-derived offset
-  before nearest-color matching, following the generalized ordered dithering
-  method in Ulichney (1987).
+  before nearest-color matching.
 - Fixed `ordered_dither` computing tile-repeat counts from the requested
   `matrix_size` instead of the actual Bayer matrix dimensions. Any
   `matrix_size` outside `{2, 4}` falls back to an 8x8 matrix, and using the
