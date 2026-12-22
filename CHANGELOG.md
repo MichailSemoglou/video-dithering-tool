@@ -17,9 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a fixed resolution and palette, in grayscale and color. Random dithering uses
   seed 42, and `scripts/generate_showcase.py` regenerates both images.
 - Passing a `.mp4` path to `-o/--output` without `--gif` encodes an H.264 MP4
-  directly through FFmpeg, copying the source audio track through when present.
-  When FFmpeg is not on `PATH`, the error names `ffmpeg`; PNG and GIF exports
-  do not call FFmpeg.
+  directly through FFmpeg, copying the source audio track through when present
+  and trimming it to the exported video duration. Output width and height after
+  `--scale` must be even for `yuv420p`; PNG and GIF exports accept odd sizes
+  and do not call FFmpeg. When FFmpeg is not on `PATH`, the error names
+  `ffmpeg`.
 - `--start` and `--duration` select a section of the input, given in seconds
   or `MM:SS` format.
 - `--scale N` enlarges dithered frames by an integer factor with

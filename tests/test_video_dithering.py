@@ -752,11 +752,11 @@ def write_test_video(path, frame_count=3, width=16, height=16, fps=10.0):
 class FakeProcess:
     """Stand-in for subprocess.Popen used by MP4 export tests."""
 
-    def __init__(self, command, returncode=0, error=b''):
-        """Store the command and simulated process streams."""
-        self.command = command
+    def __init__(self, returncode=0, error=b''):
+        """Store the simulated return code, stderr bytes, and written frames."""
+        self.command = []
+        self.kwargs = {}
         self.stdin = self
-        self.stderr = self
         self.written = []
         self.closed = False
         self.returncode = returncode
@@ -775,9 +775,74 @@ class FakeProcess:
         """Return the configured exit status."""
         return self.returncode
 
-    def read(self):
-        """Return the configured error output."""
-        return self.error
+
+class FakePopen:
+    """Scripted replacement for subprocess.Popen in MP4 export tests."""
+
+    def __init__(self, *outcomes):
+        """Queue FakeProcess instances or exceptions for successive calls."""
+        self.outcomes = list(outcomes) or [FakeProcess(), FakeProcess()]
+        self.calls = []
+
+    def __call__(self, command, **kwargs):
+        """Record the command and return or raise the next scripted outcome."""
+        outcome = self.outcomes[min(len(self.calls), len(self.outcomes) - 1)]
+        self.calls.append((command, kwargs))
+        if isinstance(outcome, Exception):
+            raise outcome
+        outcome.command = command
+        outcome.kwargs = kwargs
+        stderr_file = kwargs.get('stderr')
+        if outcome.error and stderr_file is not None:
+            stderr_file.write(outcome.error)
+        return outcome
+
+
+def write_av_test_video(
+    path,
+    video_duration,
+    audio_duration,
+    fps=10.0,
+    width=16,
+    height=16,
+    shortest=False,
+):
+    """Create a synthetic H.264/AAC MP4 fixture with FFmpeg."""
+    command = [
+        'ffmpeg',
+        '-y',
+        '-loglevel',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        f'color=c=gray:s={width}x{height}:r={fps:g}:d={video_duration:g}',
+        '-f',
+        'lavfi',
+        '-i',
+        f'sine=frequency=440:duration={audio_duration:g}',
+        '-c:v',
+        'libx264',
+        '-pix_fmt',
+        'yuv420p',
+        '-c:a',
+        'aac',
+    ]
+    if shortest:
+        command.append('-shortest')
+    command.append(path)
+    subprocess.run(command, check=True)
+
+
+def probe_duration(path, stream=None):
+    """Return the container or selected stream duration reported by ffprobe."""
+    command = ['ffprobe', '-v', 'error']
+    if stream is not None:
+        command.extend(['-select_streams', stream])
+    entries = 'format=duration' if stream is None else 'stream=duration'
+    command.extend(['-show_entries', entries, '-of', 'csv=p=0', path])
+    result = subprocess.run(command, check=True, capture_output=True, text=True)
+    return float(result.stdout.strip())
 
 
 class TestTimeParsing(unittest.TestCase):
@@ -1255,18 +1320,13 @@ class TestVideoPipeline(unittest.TestCase):
             self.assertEqual(gif.n_frames, 2)
 
     def test_process_video_mp4_streams_frames_to_ffmpeg(self):
-        """MP4 export should stream raw frames to FFmpeg with audio copy options."""
+        """MP4 export should stream frames, then mux audio bounded by their duration."""
         output_path = os.path.join(self.temp_dir.name, 'nested', 'output.mp4')
-        fake_process = FakeProcess([])
+        fake_popen = FakePopen()
         stdout = io.StringIO()
 
-        def fake_popen(command, **kwargs):
-            fake_process.command = command
-            fake_process.kwargs = kwargs
-            return fake_process
-
         with (
-            patch('video_dithering.subprocess.Popen', side_effect=fake_popen) as popen,
+            patch('video_dithering.subprocess.Popen', fake_popen),
             redirect_stdout(stdout),
             redirect_stderr(io.StringIO()),
         ):
@@ -1280,8 +1340,12 @@ class TestVideoPipeline(unittest.TestCase):
             )
 
         self.assertEqual(frame_count, 2)
+        self.assertEqual(len(fake_popen.calls), 2)
+        encode_command, encode_kwargs = fake_popen.calls[0]
+        mux_command, mux_kwargs = fake_popen.calls[1]
+        temp_video_path = encode_command[-1]
         self.assertEqual(
-            fake_process.command,
+            encode_command,
             [
                 'ffmpeg',
                 '-y',
@@ -1297,6 +1361,24 @@ class TestVideoPipeline(unittest.TestCase):
                 '10',
                 '-i',
                 'pipe:0',
+                '-c:v',
+                'libx264',
+                '-pix_fmt',
+                'yuv420p',
+                temp_video_path,
+            ],
+        )
+        self.assertTrue(temp_video_path.endswith('.mp4'))
+        self.assertEqual(encode_kwargs.get('stdin'), subprocess.PIPE)
+        self.assertEqual(
+            mux_command,
+            [
+                'ffmpeg',
+                '-y',
+                '-loglevel',
+                'error',
+                '-i',
+                temp_video_path,
                 '-ss',
                 '0',
                 '-i',
@@ -1305,37 +1387,36 @@ class TestVideoPipeline(unittest.TestCase):
                 '0:v:0',
                 '-map',
                 '1:a?',
-                '-c:v',
-                'libx264',
-                '-pix_fmt',
-                'yuv420p',
-                '-c:a',
+                '-c',
                 'copy',
                 '-t',
                 '0.2',
                 output_path,
             ],
         )
-        popen.assert_called_once()
-        self.assertEqual(fake_process.kwargs.get('stdin'), subprocess.PIPE)
-        self.assertEqual(fake_process.kwargs.get('stderr'), subprocess.PIPE)
-        self.assertEqual(len(fake_process.written), 2)
-        self.assertEqual(sum(len(chunk) for chunk in fake_process.written), 2 * 8 * 8)
-        self.assertTrue(fake_process.closed)
+        self.assertEqual(mux_kwargs.get('stdin'), subprocess.DEVNULL)
+        self.assertIsNot(encode_kwargs.get('stderr'), subprocess.PIPE)
+        self.assertIsNot(mux_kwargs.get('stderr'), subprocess.PIPE)
+        self.assertTrue(encode_kwargs['stderr'].closed)
+        self.assertTrue(mux_kwargs['stderr'].closed)
+        encode_process = fake_popen.outcomes[0]
+        self.assertEqual(len(encode_process.written), 2)
+        self.assertEqual(
+            sum(len(chunk) for chunk in encode_process.written),
+            2 * 8 * 8,
+        )
+        self.assertTrue(encode_process.closed)
+        self.assertFalse(os.path.exists(temp_video_path))
         self.assertTrue(os.path.isdir(os.path.dirname(output_path)))
         self.assertIn('Exported 2 frames to', stdout.getvalue())
 
     def test_process_video_mp4_color_scaled_with_range(self):
         """Color MP4 export should stream BGR frames at the scaled size."""
         output_path = os.path.join(self.temp_dir.name, 'color_scaled.mp4')
-        fake_process = FakeProcess([])
-
-        def fake_popen(command, **kwargs):
-            fake_process.command = command
-            return fake_process
+        fake_popen = FakePopen()
 
         with (
-            patch('video_dithering.subprocess.Popen', side_effect=fake_popen),
+            patch('video_dithering.subprocess.Popen', fake_popen),
             redirect_stdout(io.StringIO()),
             redirect_stderr(io.StringIO()),
         ):
@@ -1353,15 +1434,18 @@ class TestVideoPipeline(unittest.TestCase):
             )
 
         self.assertEqual(frame_count, 1)
-        command = fake_process.command
-        self.assertIn('bgr24', command)
-        self.assertIn('16x16', command)
-        self.assertEqual(command[command.index('-ss') + 1], '0.1')
+        encode_command = fake_popen.calls[0][0]
+        mux_command = fake_popen.calls[1][0]
+        self.assertIn('bgr24', encode_command)
+        self.assertIn('16x16', encode_command)
+        self.assertEqual(mux_command[mux_command.index('-ss') + 1], '0.1')
+        self.assertEqual(mux_command[mux_command.index('-t') + 1], '0.1')
+        encode_process = fake_popen.outcomes[0]
         self.assertEqual(
-            sum(len(chunk) for chunk in fake_process.written),
+            sum(len(chunk) for chunk in encode_process.written),
             16 * 16 * 3,
         )
-        self.assertTrue(fake_process.closed)
+        self.assertTrue(encode_process.closed)
 
     def test_process_video_mp4_missing_ffmpeg_returns_zero(self):
         """Missing FFmpeg should return 0 with an error naming ffmpeg."""
@@ -1393,11 +1477,12 @@ class TestVideoPipeline(unittest.TestCase):
     def test_process_video_mp4_ffmpeg_failure_reports_error(self):
         """A nonzero FFmpeg exit should return 0 and include its error output."""
         output_path = os.path.join(self.temp_dir.name, 'failed.mp4')
-        fake_process = FakeProcess([], returncode=1, error=b'encoder failed')
+        fake_process = FakeProcess(returncode=1, error=b'encoder failed')
+        fake_popen = FakePopen(fake_process)
         stderr = io.StringIO()
 
         with (
-            patch('video_dithering.subprocess.Popen', return_value=fake_process),
+            patch('video_dithering.subprocess.Popen', fake_popen),
             redirect_stdout(io.StringIO()),
             redirect_stderr(stderr),
         ):
@@ -1413,6 +1498,8 @@ class TestVideoPipeline(unittest.TestCase):
         self.assertEqual(frame_count, 0)
         self.assertIn('ffmpeg failed to encode', stderr.getvalue())
         self.assertIn('encoder failed', stderr.getvalue())
+        self.assertEqual(len(fake_popen.calls), 1)
+        self.assertFalse(os.path.exists(fake_popen.calls[0][0][-1]))
 
     def test_process_video_mp4_broken_pipe_returns_zero(self):
         """FFmpeg closing its input early should surface the encoder failure."""
@@ -1426,9 +1513,9 @@ class TestVideoPipeline(unittest.TestCase):
             def close(self):
                 raise BrokenPipeError('pipe closed')
 
-        fake_process = BrokenPipeProcess([], returncode=1, error=b'pipe broke')
+        fake_popen = FakePopen(BrokenPipeProcess(returncode=1, error=b'pipe broke'))
         with (
-            patch('video_dithering.subprocess.Popen', return_value=fake_process),
+            patch('video_dithering.subprocess.Popen', fake_popen),
             redirect_stdout(io.StringIO()),
             redirect_stderr(stderr),
         ):
@@ -1443,6 +1530,7 @@ class TestVideoPipeline(unittest.TestCase):
 
         self.assertEqual(frame_count, 0)
         self.assertIn('pipe broke', stderr.getvalue())
+        self.assertEqual(len(fake_popen.calls), 1)
 
     def test_process_video_empty_video_mp4_does_not_start_ffmpeg(self):
         """An empty video should not start FFmpeg or create an MP4 file."""
@@ -1468,6 +1556,174 @@ class TestVideoPipeline(unittest.TestCase):
         self.assertIn('No frames were processed', stderr.getvalue())
         popen.assert_not_called()
         self.assertFalse(os.path.exists(output_path))
+
+    def test_process_video_mp4_odd_dimensions_rejected(self):
+        """MP4 export should reject odd scaled dimensions before starting FFmpeg."""
+        cases = [(5, 4, '5x4'), (4, 5, '4x5')]
+        for width, height, expected_size in cases:
+            with self.subTest(width=width, height=height):
+                output_path = os.path.join(
+                    self.temp_dir.name,
+                    f'odd_{width}x{height}.mp4',
+                )
+                stderr = io.StringIO()
+                with (
+                    patch('video_dithering.subprocess.Popen') as popen,
+                    redirect_stdout(io.StringIO()),
+                    redirect_stderr(stderr),
+                ):
+                    frame_count = process_video(
+                        self.video_path,
+                        output_path,
+                        method='ordered',
+                        target_width=width,
+                        target_height=height,
+                        max_frames=1,
+                    )
+                self.assertEqual(frame_count, 0)
+                self.assertIn('even width and height', stderr.getvalue())
+                self.assertIn(expected_size, stderr.getvalue())
+                popen.assert_not_called()
+                self.assertFalse(os.path.exists(output_path))
+
+    def test_process_video_mp4_odd_target_with_even_scale_allowed(self):
+        """An even scale should make odd target dimensions valid for MP4."""
+        output_path = os.path.join(self.temp_dir.name, 'scaled_odd.mp4')
+        fake_popen = FakePopen()
+        with (
+            patch('video_dithering.subprocess.Popen', fake_popen),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+        ):
+            frame_count = process_video(
+                self.video_path,
+                output_path,
+                method='ordered',
+                target_width=5,
+                target_height=5,
+                max_frames=1,
+                scale=2,
+            )
+        self.assertEqual(frame_count, 1)
+        encode_command = fake_popen.calls[0][0]
+        self.assertIn('10x10', encode_command)
+        self.assertEqual(
+            sum(len(chunk) for chunk in fake_popen.outcomes[0].written),
+            10 * 10,
+        )
+
+    def test_process_video_odd_dimensions_allowed_without_mp4(self):
+        """Odd dimensions should remain valid for PNG and GIF exports."""
+        output_dir = os.path.join(self.temp_dir.name, 'odd_png')
+        gif_path = os.path.join(self.temp_dir.name, 'odd.gif')
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            png_frames = process_video(
+                self.video_path,
+                output_dir,
+                method='ordered',
+                target_width=5,
+                target_height=7,
+                max_frames=1,
+            )
+            gif_frames = process_video(
+                self.video_path,
+                gif_path,
+                method='ordered',
+                target_width=5,
+                target_height=7,
+                max_frames=1,
+                export_gif=True,
+                fps=10,
+            )
+        self.assertEqual(png_frames, 1)
+        self.assertEqual(gif_frames, 1)
+        frame = cv2.imread(
+            os.path.join(output_dir, 'frame_0000.png'),
+            cv2.IMREAD_UNCHANGED,
+        )
+        self.assertEqual(frame.shape, (7, 5))
+        with Image.open(gif_path) as gif:
+            self.assertEqual(gif.size, (5, 7))
+
+    def test_process_video_mp4_temp_file_failure_returns_zero(self):
+        """Failure to create the temporary video file should report an error."""
+        output_path = os.path.join(self.temp_dir.name, 'temp_failure.mp4')
+        stderr = io.StringIO()
+        with (
+            patch(
+                'video_dithering.tempfile.mkstemp',
+                side_effect=OSError('disk full'),
+            ),
+            patch('video_dithering.subprocess.Popen') as popen,
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(stderr),
+        ):
+            frame_count = process_video(
+                self.video_path,
+                output_path,
+                method='ordered',
+                target_width=8,
+                target_height=8,
+                max_frames=1,
+            )
+        self.assertEqual(frame_count, 0)
+        self.assertIn('temporary MP4 file', stderr.getvalue())
+        self.assertIn('disk full', stderr.getvalue())
+        popen.assert_not_called()
+
+    def test_process_video_mp4_mux_failure_reports_error(self):
+        """A failing FFmpeg mux pass should return 0 and report its stderr."""
+        output_path = os.path.join(self.temp_dir.name, 'mux_failed.mp4')
+        fake_popen = FakePopen(
+            FakeProcess(),
+            FakeProcess(returncode=1, error=b'mux failed'),
+        )
+        stderr = io.StringIO()
+        with (
+            patch('video_dithering.subprocess.Popen', fake_popen),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(stderr),
+        ):
+            frame_count = process_video(
+                self.video_path,
+                output_path,
+                method='ordered',
+                target_width=8,
+                target_height=8,
+                max_frames=2,
+            )
+        self.assertEqual(frame_count, 0)
+        self.assertIn('ffmpeg failed to mux audio into', stderr.getvalue())
+        self.assertIn('mux failed', stderr.getvalue())
+        self.assertEqual(len(fake_popen.calls), 2)
+        self.assertFalse(os.path.exists(fake_popen.calls[0][0][-1]))
+
+    def test_process_video_mp4_mux_start_failure_reports_error(self):
+        """Failure to start the FFmpeg mux pass should report an ffmpeg error."""
+        output_path = os.path.join(self.temp_dir.name, 'mux_start_failed.mp4')
+        fake_popen = FakePopen(
+            FakeProcess(),
+            FileNotFoundError('ffmpeg gone'),
+        )
+        stderr = io.StringIO()
+        with (
+            patch('video_dithering.subprocess.Popen', fake_popen),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(stderr),
+        ):
+            frame_count = process_video(
+                self.video_path,
+                output_path,
+                method='ordered',
+                target_width=8,
+                target_height=8,
+                max_frames=2,
+            )
+        self.assertEqual(frame_count, 0)
+        self.assertIn('ffmpeg could not be started', stderr.getvalue())
+        self.assertIn('ffmpeg gone', stderr.getvalue())
+        self.assertEqual(len(fake_popen.calls), 2)
+        self.assertFalse(os.path.exists(fake_popen.calls[0][0][-1]))
 
     @unittest.skipUnless(
         shutil.which('ffmpeg') and shutil.which('ffprobe'),
@@ -1560,6 +1816,161 @@ class TestVideoPipeline(unittest.TestCase):
             text=True,
         )
         self.assertEqual(video_probe.stdout.strip(), 'h264')
+
+    @unittest.skipUnless(
+        shutil.which('ffmpeg') and shutil.which('ffprobe'),
+        'ffmpeg and ffprobe are required',
+    )
+    def test_process_video_mp4_real_ffmpeg_without_audio(self):
+        """MP4 export should produce a video-only file when the source has no audio."""
+        source_path = os.path.join(self.temp_dir.name, 'video_only.mp4')
+        subprocess.run(
+            [
+                'ffmpeg',
+                '-y',
+                '-loglevel',
+                'error',
+                '-f',
+                'lavfi',
+                '-i',
+                'color=c=gray:s=16x16:r=10:d=0.5',
+                '-c:v',
+                'libx264',
+                '-pix_fmt',
+                'yuv420p',
+                source_path,
+            ],
+            check=True,
+        )
+        output_path = os.path.join(self.temp_dir.name, 'video_only_out.mp4')
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            frame_count = process_video(
+                source_path,
+                output_path,
+                method='ordered',
+                target_width=8,
+                target_height=8,
+            )
+
+        self.assertEqual(frame_count, 5)
+        capture = cv2.VideoCapture(output_path)
+        try:
+            self.assertEqual(int(capture.get(cv2.CAP_PROP_FRAME_COUNT)), 5)
+        finally:
+            capture.release()
+        audio_probe = subprocess.run(
+            [
+                'ffprobe',
+                '-v',
+                'error',
+                '-select_streams',
+                'a:0',
+                '-show_entries',
+                'stream=index',
+                '-of',
+                'csv=p=0',
+                output_path,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(audio_probe.stdout.strip(), '')
+        video_probe = subprocess.run(
+            [
+                'ffprobe',
+                '-v',
+                'error',
+                '-select_streams',
+                'v:0',
+                '-show_entries',
+                'stream=codec_name',
+                '-of',
+                'csv=p=0',
+                output_path,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(video_probe.stdout.strip(), 'h264')
+
+    @unittest.skipUnless(
+        shutil.which('ffmpeg') and shutil.which('ffprobe'),
+        'ffmpeg and ffprobe are required',
+    )
+    def test_process_video_mp4_real_ffmpeg_bounds_long_audio(self):
+        """Copied audio should be trimmed to the actual exported video duration."""
+        source_path = os.path.join(self.temp_dir.name, 'long_audio.mp4')
+        write_av_test_video(
+            source_path,
+            video_duration=2,
+            audio_duration=2,
+            fps=10,
+            shortest=True,
+        )
+        output_path = os.path.join(self.temp_dir.name, 'long_audio_out.mp4')
+
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            frame_count = process_video(
+                source_path,
+                output_path,
+                method='ordered',
+                target_width=8,
+                target_height=8,
+                fps=20,
+            )
+
+        self.assertEqual(frame_count, 20)
+        capture = cv2.VideoCapture(output_path)
+        try:
+            self.assertEqual(int(capture.get(cv2.CAP_PROP_FRAME_COUNT)), 20)
+        finally:
+            capture.release()
+        video_duration = probe_duration(output_path, 'v:0')
+        audio_duration = probe_duration(output_path, 'a:0')
+        format_duration = probe_duration(output_path)
+        self.assertAlmostEqual(video_duration, 1.0, delta=0.1)
+        self.assertGreater(audio_duration, 0.9)
+        self.assertLess(audio_duration, 1.5)
+        self.assertLess(format_duration, 1.5)
+
+    @unittest.skipUnless(
+        shutil.which('ffmpeg') and shutil.which('ffprobe'),
+        'ffmpeg and ffprobe are required',
+    )
+    def test_process_video_mp4_real_ffmpeg_keeps_video_with_short_audio(self):
+        """Shorter source audio should not truncate the exported video frames."""
+        source_path = os.path.join(self.temp_dir.name, 'short_audio.mp4')
+        write_av_test_video(
+            source_path,
+            video_duration=2,
+            audio_duration=0.5,
+            fps=10,
+        )
+        output_path = os.path.join(self.temp_dir.name, 'short_audio_out.mp4')
+
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            frame_count = process_video(
+                source_path,
+                output_path,
+                method='ordered',
+                target_width=8,
+                target_height=8,
+            )
+
+        self.assertEqual(frame_count, 20)
+        capture = cv2.VideoCapture(output_path)
+        try:
+            self.assertEqual(int(capture.get(cv2.CAP_PROP_FRAME_COUNT)), 20)
+        finally:
+            capture.release()
+        video_duration = probe_duration(output_path, 'v:0')
+        audio_duration = probe_duration(output_path, 'a:0')
+        format_duration = probe_duration(output_path)
+        self.assertAlmostEqual(video_duration, 2.0, delta=0.1)
+        self.assertAlmostEqual(audio_duration, 0.5, delta=0.1)
+        self.assertAlmostEqual(format_duration, 2.0, delta=0.1)
 
 
 class TestCommandLineInterface(unittest.TestCase):
@@ -1917,13 +2328,9 @@ class TestCommandLineInterface(unittest.TestCase):
     def test_mp4_output_cli(self):
         """A .mp4 output path should stream frames to FFmpeg and report the MP4."""
         os.chdir(self.temp_dir.name)
-        fake_process = FakeProcess([])
+        fake_popen = FakePopen()
 
-        def fake_popen(command, **kwargs):
-            fake_process.command = command
-            return fake_process
-
-        with patch('video_dithering.subprocess.Popen', side_effect=fake_popen):
+        with patch('video_dithering.subprocess.Popen', fake_popen):
             exit_code, stdout, stderr = self.run_cli(
                 self.video_path,
                 '-m',
@@ -1941,8 +2348,98 @@ class TestCommandLineInterface(unittest.TestCase):
         self.assertEqual(exit_code, 0, stderr)
         self.assertIn('Output MP4 file: clip.mp4', stdout)
         self.assertIn('Done! Your MP4 video is ready: clip.mp4', stdout)
-        self.assertEqual(fake_process.command[-1], 'clip.mp4')
-        self.assertEqual(len(fake_process.written), 2)
+        self.assertEqual(len(fake_popen.calls), 2)
+        self.assertEqual(fake_popen.calls[-1][0][-1], 'clip.mp4')
+        self.assertEqual(len(fake_popen.outcomes[0].written), 2)
+
+    def test_mp4_odd_dimensions_exit_with_status_one(self):
+        """Odd scaled MP4 dimensions should exit 1 before processing."""
+        cases = [
+            (['-w', '135', '--height', '240', '-o', 'odd.mp4'], '135x240'),
+            (['-w', '240', '--height', '135', '-o', 'tall_odd.mp4'], '240x135'),
+        ]
+        for extra_args, expected_dims in cases:
+            with self.subTest(extra_args=extra_args):
+                with patch('video_dithering.subprocess.Popen') as popen:
+                    exit_code, stdout, stderr = self.run_cli(
+                        self.video_path,
+                        *extra_args,
+                    )
+                self.assertEqual(exit_code, 1)
+                self.assertIn('even width and height', stderr)
+                self.assertIn(expected_dims, stderr)
+                self.assertNotIn('Done!', stdout)
+                popen.assert_not_called()
+
+    def test_mp4_odd_target_dimensions_allowed_with_even_scale(self):
+        """Odd target dimensions should be valid when scale yields even MP4 size."""
+        output_path = os.path.join(self.temp_dir.name, 'scaled_odd.mp4')
+        fake_popen = FakePopen()
+        with patch('video_dithering.subprocess.Popen', fake_popen):
+            exit_code, stdout, stderr = self.run_cli(
+                self.video_path,
+                '-m',
+                'ordered',
+                '-o',
+                output_path,
+                '-w',
+                '135',
+                '--height',
+                '240',
+                '-f',
+                '1',
+                '--scale',
+                '2',
+            )
+        self.assertEqual(exit_code, 0, stderr)
+        self.assertIn(f'Done! Your MP4 video is ready: {output_path}', stdout)
+        encode_command = fake_popen.calls[0][0]
+        self.assertIn('270x480', encode_command)
+        self.assertEqual(fake_popen.calls[1][0][-1], output_path)
+
+    def test_cli_odd_dimensions_valid_for_png_and_gif(self):
+        """Odd dimensions should work for PNG frames and GIF exports."""
+        output_dir = os.path.join(self.temp_dir.name, 'cli_odd_frames')
+        exit_code, stdout, stderr = self.run_cli(
+            self.video_path,
+            '-m',
+            'ordered',
+            '-o',
+            output_dir,
+            '-w',
+            '5',
+            '--height',
+            '7',
+            '-f',
+            '1',
+        )
+        self.assertEqual(exit_code, 0, stderr)
+        frame = cv2.imread(
+            os.path.join(output_dir, 'frame_0000.png'),
+            cv2.IMREAD_UNCHANGED,
+        )
+        self.assertEqual(frame.shape, (7, 5))
+        self.assertIn('Done!', stdout)
+
+        os.chdir(self.temp_dir.name)
+        exit_code, stdout, stderr = self.run_cli(
+            self.video_path,
+            '--gif',
+            '-m',
+            'ordered',
+            '-o',
+            'odd_clip.mp4',
+            '-w',
+            '5',
+            '--height',
+            '7',
+            '-f',
+            '1',
+        )
+        self.assertEqual(exit_code, 0, stderr)
+        self.assertIn('Done! Your animated GIF is ready: odd_clip.mp4.gif', stdout)
+        with Image.open(os.path.join(self.temp_dir.name, 'odd_clip.mp4.gif')) as gif:
+            self.assertEqual(gif.size, (5, 7))
 
     def test_gif_output_naming(self):
         """--gif output naming should follow the default, extension, and case rules."""

@@ -21,6 +21,7 @@ import math
 import os
 import subprocess
 import sys
+import tempfile
 from contextlib import suppress
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError
@@ -1128,6 +1129,32 @@ class _GifStreamWriter:
         return None
 
 
+def _format_seconds(value: float) -> str:
+    """Format a duration in seconds for FFmpeg without trailing zeros."""
+    return f'{value:.6f}'.rstrip('0').rstrip('.')
+
+
+def _mp4_dimension_error(width: int, height: int, scale: int) -> Optional[str]:
+    """Return an error when scaled MP4 dimensions are odd for yuv420p."""
+    output_width = width * scale
+    output_height = height * scale
+    if output_width % 2 or output_height % 2:
+        return (
+            'Error: MP4 export with yuv420p requires even width and height; '
+            f'got {output_width}x{output_height}'
+        )
+    return None
+
+
+def _read_stderr(stderr_file: BinaryIO) -> str:
+    """Read and close a temporary FFmpeg stderr capture."""
+    try:
+        stderr_file.seek(0)
+        return stderr_file.read().decode(errors='replace').strip()
+    finally:
+        stderr_file.close()
+
+
 class _MP4StreamWriter:
     """Stream raw dithered frames into an FFmpeg H.264 MP4 encode."""
 
@@ -1140,7 +1167,6 @@ class _MP4StreamWriter:
         is_color: bool,
         fps: float,
         start_time: float,
-        max_duration: float,
     ) -> None:
         """Store FFmpeg command inputs and output settings."""
         self._output_path = output_path
@@ -1150,17 +1176,33 @@ class _MP4StreamWriter:
         self._is_color = is_color
         self._fps = fps
         self._start_time = start_time
-        self._max_duration = max_duration
         self._process: Optional[subprocess.Popen[bytes]] = None
         self._stdin: Optional[BinaryIO] = None
-        self._stderr: Optional[BinaryIO] = None
+        self._stderr_file: Optional[BinaryIO] = None
+        self._temp_path: Optional[str] = None
+        self._frame_count = 0
         self._error: Optional[str] = None
 
+    def _remove_temp(self) -> None:
+        """Delete the temporary video-only MP4 used for muxing."""
+        with suppress(OSError):
+            os.remove(cast(str, self._temp_path))
+
     def _start(self) -> bool:
-        """Start the FFmpeg process, recording an error when it is missing."""
+        """Start the video-only FFmpeg encode, recording startup errors."""
         parent_dir = os.path.dirname(self._output_path)
         if parent_dir:
             os.makedirs(parent_dir, exist_ok=True)
+        try:
+            fd, temp_path = tempfile.mkstemp(
+                prefix='video_dithering_',
+                suffix='.mp4',
+            )
+        except OSError as exc:
+            self._error = f'Error: could not create a temporary MP4 file: {exc}'
+            return False
+        os.close(fd)
+        self._temp_path = temp_path
         pixel_format = 'bgr24' if self._is_color else 'gray'
         command = [
             'ffmpeg',
@@ -1177,31 +1219,23 @@ class _MP4StreamWriter:
             f'{self._fps:g}',
             '-i',
             'pipe:0',
-            '-ss',
-            f'{self._start_time:g}',
-            '-i',
-            self._input_path,
-            '-map',
-            '0:v:0',
-            '-map',
-            '1:a?',
             '-c:v',
             'libx264',
             '-pix_fmt',
             'yuv420p',
-            '-c:a',
-            'copy',
-            '-t',
-            f'{self._max_duration:g}',
-            self._output_path,
+            temp_path,
         ]
+        # The capture stays open while FFmpeg streams frames and is read in finish().
+        stderr_file = cast(BinaryIO, tempfile.TemporaryFile())  # noqa: SIM115
         try:
             process = subprocess.Popen(
                 command,
                 stdin=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stderr=stderr_file,
             )
         except OSError as exc:
+            stderr_file.close()
+            self._remove_temp()
             self._error = (
                 'Error: ffmpeg could not be started; install FFmpeg '
                 f'and ensure it is on PATH: {exc}'
@@ -1209,7 +1243,7 @@ class _MP4StreamWriter:
             return False
         self._process = process
         self._stdin = cast(BinaryIO, process.stdin)
-        self._stderr = cast(BinaryIO, process.stderr)
+        self._stderr_file = stderr_file
         return True
 
     def write_frame(self, frame: np.ndarray) -> bool:
@@ -1219,28 +1253,76 @@ class _MP4StreamWriter:
         stdin = cast(BinaryIO, self._stdin)
         try:
             stdin.write(frame.tobytes())
-            return True
         except BrokenPipeError:
             return False
+        self._frame_count += 1
+        return True
+
+    def _mux_audio(self) -> Optional[str]:
+        """Mux copied source audio bounded to the exported video duration."""
+        command = [
+            'ffmpeg',
+            '-y',
+            '-loglevel',
+            'error',
+            '-i',
+            cast(str, self._temp_path),
+            '-ss',
+            f'{self._start_time:g}',
+            '-i',
+            self._input_path,
+            '-map',
+            '0:v:0',
+            '-map',
+            '1:a?',
+            '-c',
+            'copy',
+            '-t',
+            _format_seconds(self._frame_count / self._fps),
+            self._output_path,
+        ]
+        # The capture stays open until the mux process exits and is then read.
+        stderr_file = cast(BinaryIO, tempfile.TemporaryFile())  # noqa: SIM115
+        try:
+            process = subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stderr=stderr_file,
+            )
+        except OSError as exc:
+            stderr_file.close()
+            return (
+                'Error: ffmpeg could not be started; install FFmpeg '
+                f'and ensure it is on PATH: {exc}'
+            )
+        returncode = process.wait()
+        error_output = _read_stderr(stderr_file)
+        if returncode != 0:
+            return (
+                f'Error: ffmpeg failed to mux audio into {self._output_path}: '
+                f'{error_output or "unknown error"}'
+            )
+        return None
 
     def finish(self) -> Optional[str]:
-        """Close the FFmpeg input and return any startup or encoding error."""
+        """Finish the encode, mux audio, and return any startup or encoding error."""
         if self._process is None:
             return self._error
         stdin = cast(BinaryIO, self._stdin)
         with suppress(BrokenPipeError):
             stdin.close()
-        returncode = self._process.wait()
-        stderr = cast(BinaryIO, self._stderr)
-        error_output = stderr.read().decode(errors='replace').strip()
-        with suppress(OSError):
-            stderr.close()
-        if returncode != 0:
-            return (
-                f'Error: ffmpeg failed to encode {self._output_path}: '
-                f'{error_output or "unknown error"}'
-            )
-        return None
+        try:
+            returncode = self._process.wait()
+            stderr_file = cast(BinaryIO, self._stderr_file)
+            error_output = _read_stderr(stderr_file)
+            if returncode != 0:
+                return (
+                    f'Error: ffmpeg failed to encode {self._output_path}: '
+                    f'{error_output or "unknown error"}'
+                )
+            return self._mux_audio()
+        finally:
+            self._remove_temp()
 
 
 def _plan_frames(
@@ -1305,7 +1387,6 @@ def _create_writer(
             is_color,
             plan.effective_fps,
             start_time,
-            plan.frame_limit / plan.effective_fps,
         )
     return _PngFrameWriter(output_path)
 
@@ -1402,7 +1483,8 @@ def process_video(
     Returns:
         The number of frames processed and exported. Returns 0 when the
         input cannot be opened, no frames are decoded, a PNG frame cannot
-        be written, or FFmpeg is missing or fails during MP4 export.
+        be written, MP4 output dimensions are not even, or FFmpeg is
+        missing or fails during MP4 export.
 
     Raises:
         ValueError: If `method` is unknown or a dithering option is
@@ -1413,19 +1495,27 @@ def process_video(
         plus O(H * W) for resizing, writing, and optional scaling. GIF
         frames are encoded and written one at a time, so memory use does
         not grow with the number of frames. MP4 export streams raw frames
-        to FFmpeg and copies the source audio track when present; PNG and
-        GIF exports do not invoke FFmpeg.
+        to FFmpeg, then copies the source audio track when present and
+        bounds it to the exported video duration; MP4 output width and
+        height, after `scale`, must both be even. PNG and GIF exports do
+        not invoke FFmpeg.
     """
     if not os.path.isfile(input_path):
         print(f'Error: Cannot open video file {input_path}', file=sys.stderr)
         return 0
+
+    export_mp4 = not export_gif and output_path.lower().endswith('.mp4')
+    if export_mp4:
+        dimension_error = _mp4_dimension_error(target_width, target_height, scale)
+        if dimension_error is not None:
+            print(dimension_error, file=sys.stderr)
+            return 0
 
     cap = cv2.VideoCapture(input_path)
     if not cap.isOpened():
         print(f'Error: Cannot open video file {input_path}', file=sys.stderr)
         return 0
 
-    export_mp4 = not export_gif and output_path.lower().endswith('.mp4')
     plan = _plan_frames(cap, max_frames, start_time, duration, fps)
     writer = _create_writer(
         output_path,
@@ -1636,7 +1726,8 @@ def _validate_cli_values(args: argparse.Namespace) -> None:
     """Validate numeric CLI options, exiting on the first invalid value.
 
     Raises:
-        SystemExit: If any numeric option is out of range.
+        SystemExit: If any numeric option is out of range or the scaled
+            MP4 output dimensions are not even.
     """
     if not 0.0 <= args.dither_strength <= 1.0:
         print('Error: Dithering strength must be between 0.0 and 1.0', file=sys.stderr)
@@ -1669,6 +1760,12 @@ def _validate_cli_values(args: argparse.Namespace) -> None:
     if args.gif_loop < 0:
         print('Error: --gif-loop must be non-negative', file=sys.stderr)
         sys.exit(1)
+
+    if not args.gif and args.output.lower().endswith('.mp4'):
+        dimension_error = _mp4_dimension_error(args.width, args.height, args.scale)
+        if dimension_error is not None:
+            print(dimension_error, file=sys.stderr)
+            sys.exit(1)
 
 
 def _parse_cli_times(
