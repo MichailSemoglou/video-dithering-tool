@@ -65,7 +65,7 @@ py-modules = ["video_dithering"]
 packages = ["video_dithering"]
 
 [tool.setuptools.package-dir]
-video_dithering = "typing_marker/video_dithering"
+"" = "."
 
 [tool.setuptools.package-data]
 video_dithering = ["py.typed"]
@@ -81,7 +81,7 @@ filterwarnings = ["error"]
 
 [tool.coverage.run]
 branch = true
-source = ["video_dithering"]
+source_pkgs = ["video_dithering"]
 
 [tool.coverage.report]
 fail_under = 100

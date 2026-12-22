@@ -56,7 +56,7 @@ The FFmpeg integration test in `tests/test_video_dithering.py` runs when `ffmpeg
 - Public API and CLI behavior stay compatible unless the change is explicitly breaking and documented in the changelog. Random behavior remains reproducible through `seed` or `--seed`.
 - Public modules, classes, functions, and methods have Google-style docstrings, including `Args`, `Returns`, `Raises`, and complexity `Notes` where relevant. Ruff `D` rules enforce the convention.
 - Algorithms, specifications, and software documentation are cited with IEEE numbered citations from `REFERENCES.md`, adding a new IEEE reference entry when a source is not listed.
-- Type hints are complete and strict `mypy` clean. `video_dithering.py` is a flat module shipped with `typing_marker/video_dithering/py.typed`; the marker stays in sync with the `pyproject.toml` package-data mapping.
+- Type hints are complete and strict `mypy` clean. `video_dithering.py` is a flat module shipped with the `video_dithering/py.typed` marker; the marker stays in sync with the `pyproject.toml` package-data mapping.
 - Formatting uses `python -m ruff format .`. Ruff checks rule families E, W, F, I, B, SIM, C90 (maximum complexity 15), and D with line length 100 and single quotes.
 - `README.md` is updated when commands, options, or the Python API change, and `CHANGELOG.md` for user-visible changes. Changelog entries describe behavior relative to the previous release and omit internal process details.
 - Sample videos, generated `frames/`, `dist/`, `build/`, caches, virtual environments, credentials, and personal data are not committed.
