@@ -20,7 +20,12 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DIST_NAME = 'video-dithering-tool'
 WHEEL_REQUIRED_FILES = ('video_dithering.py', 'video_dithering/py.typed')
-SDIST_REQUIRED_SUFFIXES = ('/video_dithering.py', '/video_dithering/py.typed')
+SDIST_REQUIRED_SUFFIXES = (
+    '/video_dithering.py',
+    '/video_dithering/py.typed',
+    '/tests/test_video_dithering.py',
+    '/tests/test_readme_examples.py',
+)
 PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
 GIF_SIGNATURES = (b'GIF87a', b'GIF89a')
 SMOKE_WIDTH = 32
