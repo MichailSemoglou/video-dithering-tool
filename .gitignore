@@ -189,5 +189,10 @@ __marimo__/
 *.wmv
 frames/
 
+# Video Dithering Tool - Ignore README example outputs
+/output.gif
+/dithered.gif
+/palette.png
+
 # macOS
 .DS_Store
