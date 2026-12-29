@@ -839,7 +839,7 @@ def random_dither(
             threshold_variance,
             (h, w),
         )
-        img = np.where(img > thresholds, 255, 0)
+        img = np.where(img > thresholds, 255, 0).astype(np.float32)
 
     return np.clip(img, 0, 255).astype(np.uint8)
 
