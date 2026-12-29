@@ -5,6 +5,31 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-29
+
+### Added
+
+- `cross-platform-smoke` CI jobs test macOS and Windows on Python 3.12.
+  Each job installs FFmpeg through Homebrew or Chocolatey, runs
+  `python -m pytest`, and checks the `video-dithering --help` entry point.
+
+### Changed
+
+- Minimum dependency versions in `pyproject.toml` are now
+  `opencv-python>=5.1.0.95`, `numpy>=2.2.6`, `Pillow>=12.3.0`,
+  `pytest>=9.2.0`, and `mypy>=2.5.0`.
+- GitHub Actions workflows use `actions/checkout@v7`,
+  `actions/setup-python@v7`, `actions/upload-artifact@v7`, and
+  `actions/download-artifact@v8`.
+- The README documents the Ubuntu Python 3.10–3.14 test matrix and the
+  Python 3.12 smoke jobs on macOS and Windows, and notes that other OS and
+  Python combinations are untested.
+
+### Fixed
+
+- Fixed a strict `mypy` assignment error in `random_dither` under NumPy 2.6
+  type stubs. The dithered output is unchanged.
+
 ## [1.2.0] - 2026-12-22
 
 ### Added

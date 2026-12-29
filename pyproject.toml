@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "video-dithering-tool"
-version = "1.2.0"
+version = "1.2.1"
 description = "A command-line tool that applies seven dithering algorithms to video files frame by frame"
 readme = "README.md"
 requires-python = ">=3.10"

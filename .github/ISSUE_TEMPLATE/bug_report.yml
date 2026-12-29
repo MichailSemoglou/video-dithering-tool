@@ -13,7 +13,7 @@ body:
     attributes:
       label: Package version
       description: Output of `python -m pip show video-dithering-tool` or the commit hash.
-      placeholder: "1.2.0"
+      placeholder: "1.2.1"
     validations:
       required: true
   - type: textarea
