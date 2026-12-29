@@ -3,6 +3,7 @@
 [![CI](https://github.com/MichailSemoglou/video-dithering-tool/actions/workflows/ci.yml/badge.svg)](https://github.com/MichailSemoglou/video-dithering-tool/actions/workflows/ci.yml)
 [![PyPI version](https://img.shields.io/pypi/v/video-dithering-tool.svg)](https://pypi.org/project/video-dithering-tool/)
 [![Python versions](https://img.shields.io/pypi/pyversions/video-dithering-tool.svg)](https://pypi.org/project/video-dithering-tool/)
+[![PyPI Downloads](https://static.pepy.tech/personalized-badge/video-dithering-tool?period=total&units=INTERNATIONAL_SYSTEM&left_color=BLACK&right_color=GREEN&left_text=downloads)](https://pepy.tech/projects/video-dithering-tool)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 A Python tool that applies dithering effects to video files, frame by frame. It implements seven algorithms: Floyd-Steinberg [1], Atkinson, Jarvis-Judice-Ninke [2], Sierra (Sierra-3), Sierra Lite, ordered (Bayer) dithering [3], and random threshold dithering. It writes the dithered frames as PNG images, a palette-exact animated GIF, or an H.264 MP4 video with audio copied through when present.
