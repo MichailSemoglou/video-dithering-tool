@@ -71,7 +71,7 @@ FFmpeg is required for direct MP4 export and for the manual frame-to-video comma
 **Mac:** Install via Homebrew: `brew install ffmpeg`  
 **Linux:** `sudo apt install ffmpeg`
 
-Direct MP4 export is tested with FFmpeg 7.1.1 and with the Ubuntu `ffmpeg` package in CI. Other versions are untested; `ffmpeg -version` shows which build you have installed.
+Direct MP4 export is tested with FFmpeg 7.1.1 and with the Ubuntu `ffmpeg` package in CI. The Ubuntu test matrix covers Python 3.10–3.14. CI also runs Python 3.12 smoke jobs on macOS and Windows with FFmpeg installed through Homebrew and Chocolatey. Other OS and Python combinations are untested; `ffmpeg -version` shows which build you have installed.
 
 ### Step 3: Install the Tool
 
